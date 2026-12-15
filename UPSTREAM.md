@@ -58,6 +58,14 @@ binary before copying it to the stable user path. The Windows Release archive
 contains the complete flat installer and an internal checksum manifest, so a
 source checkout or Rust toolchain is not required.
 
+## Windows 0.3.3
+
+The `windows-0.3.3` tag retains the 0.3.2 runtime changes. It updates
+chacha20 to 0.10.2 and pin-project-lite to 0.2.19 in the lockfile.
+The Linux lifecycle test now launches a copy of the Rust test fixture.
+CI reports the names of failed Rust tests in the run summary. The Windows
+archive still uses the same installer and nine-tool configuration.
+
 ## Windows 0.3.2
 
 The `windows-0.3.2` tag builds on the fork's Windows 0.3.1 R2 source.
