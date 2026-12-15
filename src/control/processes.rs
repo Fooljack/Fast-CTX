@@ -837,36 +837,45 @@ mod tests {
         use super::installed_processes;
 
         let temp = tempfile::tempdir().unwrap();
-        let managed = temp.path().join("bin");
+        let managed = temp.path().canonicalize().unwrap().join("bin");
         std::fs::create_dir(&managed).unwrap();
         let executable = managed.join("fastctx");
-        super::publish_unix_executable_fixture(std::path::Path::new("/bin/sleep"), &executable)
+        // A system sleep may be a multicall binary that stops being sleep
+        // once copied under a different name. Use our own test executable.
+        super::publish_unix_executable_fixture(&std::env::current_exe().unwrap(), &executable)
             .unwrap();
         let mut child = std::process::Command::new(&executable)
-            .arg("30")
+            .args([
+                "--ignored",
+                "--exact",
+                "control::apply::tests::managed_process_fixture",
+            ])
+            .env("FASTCTX_MANAGED_PROCESS_FIXTURE", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        crate::process_identity::process_identity(child.id())
-            .expect("the fixture process identity should be inspectable");
-        std::fs::remove_file(&executable).unwrap();
-        std::fs::remove_dir(&managed).unwrap();
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        let found = loop {
-            let found = installed_processes(&managed)
-                .unwrap()
-                .iter()
-                .any(|process| process.identity.pid == child.id());
-            if found || std::time::Instant::now() >= deadline {
-                break found;
+        let check = || -> Result<bool, String> {
+            let identity = crate::process_identity::process_identity(child.id())
+                .ok_or("the fixture process identity should be inspectable")?;
+            std::fs::remove_file(&executable).map_err(|error| error.to_string())?;
+            std::fs::remove_dir(&managed).map_err(|error| error.to_string())?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            loop {
+                let found = installed_processes(&managed)?
+                    .iter()
+                    .any(|process| process.identity == identity);
+                if found || std::time::Instant::now() >= deadline {
+                    return Ok(found);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
         };
-
+        let found = check();
         let _ = child.kill();
         let _ = child.wait();
         assert!(
-            found,
+            found.unwrap(),
             "a deleted image remains attributable to its original managed path"
         );
     }
