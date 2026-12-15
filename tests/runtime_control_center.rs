@@ -20,6 +20,110 @@ use std::time::{Duration, Instant};
 // measures 15-18 s on a loaded Windows host, which sat exactly on the previous 15 s deadline.
 const PROCESS_DEADLINE: Duration = Duration::from_secs(45);
 
+#[cfg(windows)]
+#[test]
+fn restricted_windows_job_cleanup_does_not_disconnect_another_client() {
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+    };
+
+    struct Job(HANDLE);
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: this test owns the job handle and closes it exactly once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    let _serial = runtime_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("survivor.txt"), "alive\n").unwrap();
+    let events = temp.path().join("runtime-events.log");
+    // SAFETY: the job and limits are initialized here; no pre-existing processes are assigned.
+    let job = unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        assert!(!handle.is_null());
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        assert_ne!(
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                &limits as *const _ as *const _,
+                size_of_val(&limits) as u32
+            ),
+            0
+        );
+        Job(handle)
+    };
+    let mut command = server_command(&home, &workspace, &events);
+    command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    let start = Instant::now();
+    let owner = McpSession::start_with_child_setup(command, |child| {
+        // SAFETY: the new child is suspended until after job assignment. All handles are owned
+        // locally and only the primary thread of this known child is resumed.
+        unsafe {
+            assert_ne!(
+                AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE),
+                0
+            );
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            assert_ne!(snapshot, INVALID_HANDLE_VALUE);
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = size_of_val(&entry) as u32;
+            let mut found = false;
+            let mut has_entry = Thread32First(snapshot, &mut entry) != 0;
+            while has_entry {
+                if entry.th32OwnerProcessID == child.id() {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    assert!(!thread.is_null());
+                    assert_ne!(ResumeThread(thread), u32::MAX);
+                    CloseHandle(thread);
+                    found = true;
+                    break;
+                }
+                has_entry = Thread32Next(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+            assert!(found, "suspended child thread not found");
+        }
+    });
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "unsafe detachment must fail promptly"
+    );
+    assert!(
+        host_start_pids(&events).is_empty(),
+        "a restricted owner must not publish a shared host"
+    );
+    let mut survivor = McpSession::start(server_command(&home, &workspace, &events));
+    drop(job);
+    let response = survivor.call(
+        "read",
+        serde_json::json!({"file_path": normalized(&workspace.join("survivor.txt"))}),
+    );
+    assert!(mcp_text(&response).contains("alive"), "{response}");
+    let _ = owner.kill_proxy();
+    let _ = survivor.kill_proxy();
+    for pid in host_start_pids(&events) {
+        terminate_process(pid);
+    }
+}
+
 #[test]
 fn unavailable_control_center_falls_back_before_stdin_is_consumed_and_reports_it() {
     let _serial = runtime_guard();

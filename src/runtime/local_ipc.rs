@@ -111,9 +111,13 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use super::{BoxedStream, LocalEndpoint};
+    use std::time::{Duration, Instant};
     use tokio::net::windows::named_pipe::{
         ClientOptions, NamedPipeServer, ServerOptions as PipeServerOptions,
     };
+    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+
+    const PIPE_BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 
     pub(crate) struct Listener {
         endpoint: LocalEndpoint,
@@ -173,10 +177,65 @@ mod platform {
     }
 
     pub(crate) async fn connect(endpoint: &LocalEndpoint) -> Result<BoxedStream, String> {
-        ClientOptions::new()
-            .open(endpoint.pipe_name())
-            .map(|stream| Box::new(stream) as BoxedStream)
-            .map_err(|error| format!("Cannot connect to the FastCtx control center: {error}"))
+        let deadline = Instant::now() + PIPE_BUSY_TIMEOUT;
+        loop {
+            match ClientOptions::new().open(endpoint.pipe_name()) {
+                Ok(stream) => return Ok(Box::new(stream)),
+                // A live host briefly has no free instance between accepting concurrent clients.
+                // Retrying avoids mistaking that host for a missing one and entering its startup gate.
+                Err(error)
+                    if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
+                        && Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(crate::runtime::CONNECT_RETRY).await;
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "Cannot connect to the FastCtx control center: {error}"
+                    ));
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{Listener, LocalEndpoint, connect};
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        #[tokio::test]
+        async fn windows_busy_named_pipe_connection_waits_for_an_available_instance() {
+            let directory = tempfile::tempdir().unwrap();
+            let endpoint = LocalEndpoint::new(
+                directory.path().to_owned(),
+                format!(
+                    "fastctx-pipe-test-{}-{}",
+                    std::process::id(),
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                ),
+            );
+            let mut listener = Listener::bind(&endpoint).unwrap();
+            let first_client = connect(&endpoint).await.unwrap();
+
+            // The connected first instance remains the only one until accept creates its successor.
+            let second_connection = connect(&endpoint);
+            tokio::pin!(second_connection);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), &mut second_connection)
+                    .await
+                    .is_err(),
+                "a busy pipe must wait instead of being mistaken for an absent control center"
+            );
+            let first_server = listener.accept().await.unwrap();
+            let second_client = tokio::time::timeout(Duration::from_secs(1), second_connection)
+                .await
+                .unwrap()
+                .unwrap();
+            drop((first_client, first_server, second_client));
+        }
     }
 }
 

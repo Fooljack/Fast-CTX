@@ -81,7 +81,11 @@ pub struct McpSession {
 }
 
 impl McpSession {
-    pub fn start(mut command: Command) -> Self {
+    pub fn start(command: Command) -> Self {
+        Self::start_with_child_setup(command, |_| {})
+    }
+
+    pub fn start_with_child_setup(mut command: Command, setup: impl FnOnce(&Child)) -> Self {
         if !command
             .get_envs()
             .any(|(name, _)| name == "FASTCTX_TEST_RUNTIME_IDLE_MS")
@@ -93,6 +97,7 @@ impl McpSession {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn().unwrap();
+        setup(&child);
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let stderr = child.stderr.take();

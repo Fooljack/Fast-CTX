@@ -16,7 +16,7 @@ use rmcp::ServiceExt;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -74,9 +74,18 @@ pub(crate) async fn connect_or_start(
         return Ok(stream);
     }
 
-    spawn_bootstrap(&executable, environment)?;
+    let mut bootstrap = spawn_bootstrap(&executable, environment)?;
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     loop {
+        if let Some(status) = bootstrap
+            .try_wait()
+            .map_err(|error| format!("Cannot check the control-center bootstrap: {error}"))?
+            && !status.success()
+        {
+            return Err(format!(
+                "The control-center bootstrap exited with {status}; detached startup may be forbidden by the parent process."
+            ));
+        }
         match local_ipc::connect(&endpoint).await {
             Ok(mut stream) => {
                 establish(&mut stream, options, environment.clone()).await?;
@@ -115,12 +124,10 @@ async fn acquire_startup_lock(file: &File, path: &Path) -> Result<(), String> {
     loop {
         match file.try_lock_exclusive() {
             Ok(()) => return Ok(()),
-            Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-            {
+            Err(error) if lock_is_contended(&error) && Instant::now() < deadline => {
                 tokio::time::sleep(CONNECT_RETRY).await;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(error) if lock_is_contended(&error) => {
                 return Err(
                     "Timed out waiting for another FastCtx proxy to finish starting the control center."
                         .to_string(),
@@ -134,6 +141,14 @@ async fn acquire_startup_lock(file: &File, path: &Path) -> Result<(), String> {
             }
         }
     }
+}
+
+fn lock_is_contended(error: &std::io::Error) -> bool {
+    // fs2 reports Windows ERROR_LOCK_VIOLATION (33), which std does not classify as WouldBlock.
+    error.kind() == std::io::ErrorKind::WouldBlock
+        || error
+            .raw_os_error()
+            .is_some_and(|code| Some(code) == fs2::lock_contended_error().raw_os_error())
 }
 
 fn endpoint_for(environment: &SessionEnvironment) -> Result<LocalEndpoint, String> {
@@ -212,7 +227,7 @@ fn effective_build_id(_environment: &SessionEnvironment) -> String {
     env!("FASTCTX_BUILD_ID").to_string()
 }
 
-fn spawn_bootstrap(executable: &Path, environment: &SessionEnvironment) -> Result<(), String> {
+fn spawn_bootstrap(executable: &Path, environment: &SessionEnvironment) -> Result<Child, String> {
     let mut command = Command::new(executable);
     environment.configure_command(&mut command);
     command
@@ -228,7 +243,6 @@ fn spawn_bootstrap(executable: &Path, environment: &SessionEnvironment) -> Resul
     }
     command
         .spawn()
-        .map(|_| ())
         .map_err(|error| format!("Cannot start the FastCtx control-center bootstrap: {error}"))
 }
 
@@ -265,22 +279,15 @@ pub(crate) fn run_bootstrap_entry() -> Result<(), String> {
             CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
         };
         let detached = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-        match windows_process::spawn_without_inherited_handles(
+        // If breakaway is denied, publishing a shared host inside the caller's Job makes
+        // every attached client die when that one caller is cleaned up. Let the proxy
+        // use its standalone server instead of silently weakening the lifetime guarantee.
+        windows_process::spawn_without_inherited_handles(
             &executable,
             environment.cwd(),
             detached | CREATE_BREAKAWAY_FROM_JOB,
-        ) {
-            Ok(_) => Ok(()),
-            Err(error) if error.raw_os_error() == Some(5) => {
-                windows_process::spawn_without_inherited_handles(
-                    &executable,
-                    environment.cwd(),
-                    detached,
-                )
-                .map_err(|error| format!("Cannot detach the FastCtx control center: {error}"))
-            }
-            Err(error) => Err(format!("Cannot detach the FastCtx control center: {error}")),
-        }
+        )
+        .map_err(|error| format!("Cannot safely detach the FastCtx control center: {error}"))
     }
     #[cfg(not(windows))]
     command
@@ -346,7 +353,7 @@ pub(crate) async fn run_host_entry(
     )?;
     match instance_lock.try_lock_exclusive() {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+        Err(error) if lock_is_contended(&error) => return Ok(()),
         Err(error) => {
             return Err(format!(
                 "Cannot lock the control-center instance gate: {error}"
@@ -826,6 +833,40 @@ async fn wait_for_termination_signal() {
 #[cfg(test)]
 mod tests {
     use super::short_hash;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_startup_lock_waits_for_the_existing_owner() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("startup.lock");
+        let open = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)
+                .unwrap()
+        };
+        let owner = open();
+        let waiter = open();
+        fs2::FileExt::lock_exclusive(&owner).unwrap();
+
+        let acquisition = super::acquire_startup_lock(&waiter, &path);
+        tokio::pin!(acquisition);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut acquisition)
+                .await
+                .is_err(),
+            "a contended Windows lock must wait instead of triggering standalone fallback"
+        );
+        fs2::FileExt::unlock(&owner).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), &mut acquisition)
+            .await
+            .unwrap()
+            .unwrap();
+        fs2::FileExt::unlock(&waiter).unwrap();
+    }
 
     #[test]
     fn endpoint_hashes_are_stable_and_separate_inputs() {
