@@ -155,7 +155,8 @@ jobs:
         run: cargo check --locked --no-default-features --all-targets --target ${{ matrix.target }}
 
       - name: Test contracts
-        run: cargo test --locked --all-features --target ${{ matrix.target }}
+        shell: pwsh
+        run: ./scripts/test-ci.ps1 -Target ${{ matrix.target }} -Profile full
 
       # Contract tests leave control centers riding out their idle window and
       # detached job supervisors finishing their commands. Windows cannot
@@ -167,7 +168,8 @@ jobs:
         run: ./scripts/drain-test-processes.ps1
 
       - name: Test contracts without PDF support
-        run: cargo test --locked --no-default-features --target ${{ matrix.target }}
+        shell: pwsh
+        run: ./scripts/test-ci.ps1 -Target ${{ matrix.target }} -Profile no-pdf
 
       - name: Drain test processes before the release profile
         if: runner.os == 'Windows'
@@ -175,7 +177,8 @@ jobs:
         run: ./scripts/drain-test-processes.ps1
 
       - name: Test release profile
-        run: cargo test --locked --release --target ${{ matrix.target }}
+        shell: pwsh
+        run: ./scripts/test-ci.ps1 -Target ${{ matrix.target }} -Profile release
 
       # Runs even when the matrix above fails: a "recreated" entry here is the
       # evidence that something removed the directory mid-job, which is what
