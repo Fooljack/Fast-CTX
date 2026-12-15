@@ -2,7 +2,8 @@
 
 ## Windows x64 快速安装（Codex / CC Switch）
 
-此包包含 Windows 多会话断连修复。安装前请装好 Git for Windows，退出正在使用旧版 FastCtx 的客户端。
+此包包含 Windows 多会话断连修复。R2 安装器可识别 CC Switch 写回的单引号路径和显式 stdio 类型。
+安装前请装好 Git for Windows，退出正在使用旧版 FastCtx 的客户端。
 将 ZIP 完整解压到一个空文件夹，在该文件夹打开 PowerShell，选择一条命令运行。
 
 ```powershell
@@ -29,6 +30,21 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-fastctx-window
 工具超时 300 秒。环境中的 HOME、USERPROFILE、CODEX_HOME 和 FASTCTX_BASH 都应指向本机目录。
 如果显示 `falling back to a full standalone MCP server` 且工具正常，这是受限 Windows 环境下的预期行为。
 断连后先确认上次写入或命令的结果，避免重复执行。
+
+### 可选的 Codex 工具优先级说明
+
+安装器自动写入与程序内置内容一致的 `fastctx-agent-guidance.md`。如果还需要本机使用的额外优先级说明，
+可把下面一段放在受管区块之前。使用 CC Switch 管理提示词时在当前 Codex 提示词中添加一次即可。
+
+```markdown
+# FastCtx tool priority
+
+- Use FastCtx first for local file operations, shell commands and background jobs.
+  Keep using it while the matching tool succeeds. Follow the retry rules in the managed block.
+- Use the host's apply_patch for manual or semantic edits. Use a native tool for Windows-only APIs.
+- Do not run fastctx apply or fastctx unapply unless explicitly requested.
+- If a write or command loses its connection, check its effects before retrying.
+```
 
 ## English
 
@@ -61,7 +77,7 @@ The bootstrap follows GitHub's latest stable Release download redirect (or an ex
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
-  -File $bootstrap -Tag windows-0.3.1-20261012
+  -File $bootstrap -Tag windows-0.3.1-20261012.2
 ```
 
 ## Prerequisites

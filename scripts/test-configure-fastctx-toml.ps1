@@ -73,6 +73,19 @@ try {
     Assert-State -Name $case.Name -Content $case.Content -Expected $case.Expected
   }
 
+  # CC Switch adds a transport and uses literal TOML strings for Windows paths.
+  $projected = New-CanonicalToml -ServerHeader '[mcp_servers.fastctx]' -EnvironmentHeader '[mcp_servers.fastctx.env]' -ServerExtra "`r`ntype = `"stdio`""
+  foreach ($path in @($binary, $profile, $bash, $nativeHome)) {
+    $projected = $projected.Replace((ConvertTo-TomlBasicString $path), "'$path'")
+  }
+  Assert-State -Name 'CC Switch literal paths and stdio' -Content $projected -Expected 'matching'
+  if ((Get-ConfiguredFastCtxBash -ConfigPath $configPath) -cne $bash) {
+    throw 'CC Switch literal FASTCTX_BASH path was not preserved'
+  }
+  Assert-State -Name 'unexpected transport' -Content ($projected.Replace('"stdio"', '"http"')) -Expected 'conflict'
+  Assert-State -Name 'duplicate transport' -Content ($projected + "`r`n" -replace 'type = "stdio"', "type = 'stdio'`r`ntype = 'stdio'") -Expected 'conflict'
+  Assert-State -Name 'stale timeout' -Content ($projected.Replace('tool_timeout_sec = 300', 'tool_timeout_sec = 10')) -Expected 'conflict'
+
   $conflicts = @(
     [pscustomobject]@{ Name = 'duplicate server table'; Content = (New-CanonicalToml -ServerHeader '[mcp_servers.fastctx]' -EnvironmentHeader '[mcp_servers.fastctx.env]') + "`r`n[mcp_servers.fastctx]`r`n" },
     [pscustomobject]@{ Name = 'duplicate assignment'; Content = (New-CanonicalToml -ServerHeader '[mcp_servers.fastctx]' -EnvironmentHeader '[mcp_servers.fastctx.env]') -replace 'tool_timeout_sec = 300', "tool_timeout_sec = 300`r`ntool_timeout_sec = 300" },

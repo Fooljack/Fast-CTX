@@ -11,7 +11,7 @@
 
 ### Windows x64 多会话断连修复版
 
-**[下载 Windows ZIP](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.1-20261012/fastctx-x86_64-pc-windows-msvc.zip)** · [安装与升级说明](./docs/install-windows-release.md) · [校验值](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.1-20261012/SHA256SUMS)
+**[下载 Windows ZIP](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.1-20261012.2/fastctx-x86_64-pc-windows-msvc.zip)** · [安装与升级说明](./docs/install-windows-release.md) · [校验值](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.1-20261012.2/SHA256SUMS)
 
 安装 Git for Windows，退出使用旧版 FastCtx 的客户端，将 ZIP 完整解压到空文件夹。
 只用 Codex 和可选的 CC Switch 时，在解压文件夹打开 PowerShell，运行一条命令即可。
@@ -50,7 +50,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap
 
 引导脚本会跟随 GitHub 的最新稳定 Release 下载重定向，只从构造出的 GitHub HTTPS
 地址下载 Windows ZIP 与 Release 级 `SHA256SUMS`，校验归档后调用包内安装器；它不调用
-受限流影响的 GitHub API。需要固定复现时传 `-Tag windows-0.3.1-20261012`，而不是跟随 `latest`。
+受限流影响的 GitHub API。需要固定复现时传 `-Tag windows-0.3.1-20261012.2`，而不是跟随 `latest`。
 
 手动安装时，从同一个 GitHub Release 下载
 `fastctx-x86_64-pc-windows-msvc.zip` 与 Release 级 `SHA256SUMS`。校验归档、解压，

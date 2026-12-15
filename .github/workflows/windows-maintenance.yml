@@ -4,7 +4,7 @@ name: Windows 0.3.1 maintenance release
 # platform or changing the original v0.3.1 release or its assets.
 on:
   push:
-    tags: ['windows-0.3.1-20261012']
+    tags: ['windows-0.3.1-20261012.2']
 
 permissions:
   contents: read
@@ -65,6 +65,8 @@ jobs:
           cat > "$RUNNER_TEMP/notes.md" <<'EOF'
           ## Windows x64 多会话断连修复
 
+          **安装器修订 2** 支持 CC Switch 写回的单引号 Windows 路径与显式 stdio 类型。EXE 与修订 1 相同。
+
           下载 **fastctx-x86_64-pc-windows-msvc.zip**。先装 Git for Windows，退出旧客户端，完整解压，在解压文件夹打开 PowerShell。
 
           ```powershell
@@ -73,11 +75,11 @@ jobs:
 
           - 同时安装了 Claude Code CLI 并希望配置它时，去掉 `-SkipClaudeCode`。
           - CC Switch 新条目核对后点 Import。已有条目或没有弹窗时，在命令末尾加 `-NoLaunchCcSwitch` 重新运行，用打印的 JSON 更新 MCP 中的 fastctx。启动超时 120 秒，工具超时 300 秒。
-          - 完成后重启 Codex，开新会话。详见 [安装与升级](https://github.com/Fooljack/Fast-CTX/blob/windows-0.3.1-20261012/docs/install-windows-release.md)。
+          - 完成后重启 Codex，开新会话。详见 [安装与升级](https://github.com/Fooljack/Fast-CTX/blob/windows-0.3.1-20261012.2/docs/install-windows-release.md)。
 
           **Windows x64 maintenance build.** Fixes a disconnect when Windows cleans up a restricted client job, retries busy named pipes and startup locks, and carries Codex timeouts through CC Switch import. The executable still reports 0.3.1. Linux and macOS downloads are unchanged from v0.3.1.
 
           Windows EXE SHA-256 `7c44423e95842a885c2a2121fa29597599ae4ff407dfcf00127893beea96f9c3`. Use the attached SHA256SUMS for the ZIP.
           EOF
           gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
-            --title 'FastCtx 0.3.1 · Windows 多会话断连修复 / Codex + CC Switch' --notes-file "$RUNNER_TEMP/notes.md"
+            --title 'FastCtx 0.3.1 · Windows 多会话修复 / CC Switch 安装器 R2' --notes-file "$RUNNER_TEMP/notes.md"

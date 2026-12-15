@@ -358,6 +358,16 @@ function Get-TomlAssignments {
   return [pscustomobject]@{ Assignments = $assignments.ToArray(); Invalid = $invalid }
 }
 
+function ConvertTo-ComparableTomlValue {
+  param([AllowEmptyString()][string]$Value)
+  # CC Switch renders Windows paths as TOML literal strings. Treat only
+  # complete single-line literals as equivalent to our escaped basic strings.
+  if ($Value -cmatch "^'([^'\r\n]+)'$") {
+    return ConvertTo-TomlBasicString $Matches[1]
+  }
+  return $Value
+}
+
 function Test-TomlAssignmentsExact {
   param(
     [Parameter(Mandatory = $true)]$Parsed,
@@ -367,7 +377,7 @@ function Test-TomlAssignmentsExact {
   $seen = @{}
   foreach ($assignment in $Parsed.Assignments) {
     if (-not $Expected.ContainsKey($assignment.Key) -or $seen.ContainsKey($assignment.Key)) { return $false }
-    if ($assignment.Value -cne [string]$Expected[$assignment.Key]) { return $false }
+    if ((ConvertTo-ComparableTomlValue $assignment.Value) -cne [string]$Expected[$assignment.Key]) { return $false }
     $seen[$assignment.Key] = $true
   }
   return $seen.Count -eq $Expected.Count
@@ -516,9 +526,10 @@ function Get-ConfiguredFastCtxBash {
   $matches = @($parsed.Assignments | Where-Object { $_.Key -ceq 'FASTCTX_BASH' })
   if ($parsed.Invalid -or $matches.Count -ne 1) { return $null }
   try {
-    return [string]($matches[0].Value | ConvertFrom-Json -ErrorAction Stop)
+    $value = ConvertTo-ComparableTomlValue $matches[0].Value
+    return [string]($value | ConvertFrom-Json -ErrorAction Stop)
   } catch {
-    throw "configured FASTCTX_BASH is not a valid TOML basic string: $ConfigPath"
+    throw "configured FASTCTX_BASH is not a valid TOML path string: $ConfigPath"
   }
 }
 
@@ -569,6 +580,11 @@ function Get-CodexFastCtxMcpState {
     startup_timeout_sec = '120'
     tool_timeout_sec = '300'
   }
+  # Older Codex entries imply stdio via command. CC Switch emits it explicitly.
+  $server = Get-TomlAssignments -Document $document -Section $serverSections[0]
+  if (@($server.Assignments | Where-Object { $_.Key -ceq 'type' }).Count) {
+    $expectedServer['type'] = '"stdio"'
+  }
   $expectedEnvironment = [ordered]@{
     CODEX_HOME = ConvertTo-TomlBasicString $Profile
     FASTCTX_BASH = ConvertTo-TomlBasicString $Bash
@@ -580,7 +596,7 @@ function Get-CodexFastCtxMcpState {
     HOME = ConvertTo-TomlBasicString $NativeHome
     USERPROFILE = ConvertTo-TomlBasicString $NativeHome
   }
-  if (-not (Test-FastCtxSection -Section $serverSections[0] -Document $document -Expected $expectedServer)) {
+  if (-not (Test-TomlAssignmentsExact -Parsed $server -Expected $expectedServer)) {
     return 'conflict'
   }
   if (-not (Test-FastCtxSection -Section $environmentSections[0] -Document $document -Expected $expectedEnvironment)) {
@@ -1169,6 +1185,7 @@ function Set-FastCtxMcpConfig {
   $newline = Get-Newline $base
   $serverBlock = @(
     '[mcp_servers.fastctx]'
+    'type = "stdio"'
     'args = ["serve", "--enable-shell"]'
     "command = $(ConvertTo-TomlBasicString $Binary)"
     'startup_timeout_sec = 120'
