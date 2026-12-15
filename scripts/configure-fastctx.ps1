@@ -10,6 +10,7 @@ param(
   [string]$ExpectedSha256,
   [switch]$SkipClaudeCode,
   [switch]$SkipCcSwitch,
+  [string]$CcSwitchApps,
   [switch]$NoLaunchCcSwitch,
   [switch]$RequireCcSwitch,
   [switch]$ForceMcpRegistration,
@@ -1237,6 +1238,7 @@ if (-not [string]::IsNullOrWhiteSpace($ClaudeCommand)) {
 }
 if ($SkipClaudeCode) { $agentParameters.SkipClaudeCode = $true }
 if ($SkipCcSwitch) { $agentParameters.SkipCcSwitch = $true }
+if ($CcSwitchApps) { $agentParameters.CcSwitchApps = $CcSwitchApps }
 if ($NoLaunchCcSwitch) { $agentParameters.NoLaunchCcSwitch = $true }
 if ($RequireCcSwitch) { $agentParameters.RequireCcSwitch = $true }
 if ($ForceMcpRegistration) { $agentParameters.ForceMcpRegistration = $true }

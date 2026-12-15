@@ -9,6 +9,24 @@
 
 ## Claude Code、Codex 与 CC Switch 的 Windows 一键安装
 
+### Windows x64 多会话断连修复版
+
+**[下载 Windows ZIP](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.1-20261012/fastctx-x86_64-pc-windows-msvc.zip)** · [安装与升级说明](./docs/install-windows-release.md) · [校验值](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.1-20261012/SHA256SUMS)
+
+安装 Git for Windows，退出使用旧版 FastCtx 的客户端，将 ZIP 完整解压到空文件夹。
+只用 Codex 和可选的 CC Switch 时，在解压文件夹打开 PowerShell，运行一条命令即可。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-fastctx-windows.ps1 -SkipClaudeCode
+```
+
+如需同时注册已安装的 Claude Code，去掉 `-SkipClaudeCode`。导入后重启客户端并开新会话。
+修复版仍显示 `0.3.1`。旧版与修复版可通过 [EXE 校验值](./checksums/SHA256SUMS) 区分。
+
+```powershell
+Get-FileHash "$env:USERPROFILE\.fastctx\bin\fastctx.exe" -Algorithm SHA256
+```
+
 ### 只把这个仓库链接交给智能体
 
 ```text
@@ -32,7 +50,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap
 
 引导脚本会跟随 GitHub 的最新稳定 Release 下载重定向，只从构造出的 GitHub HTTPS
 地址下载 Windows ZIP 与 Release 级 `SHA256SUMS`，校验归档后调用包内安装器；它不调用
-受限流影响的 GitHub API。需要固定复现时传 `-Tag v0.3.1`，而不是跟随 `latest`。
+受限流影响的 GitHub API。需要固定复现时传 `-Tag windows-0.3.1-20261012`，而不是跟随 `latest`。
 
 手动安装时，从同一个 GitHub Release 下载
 `fastctx-x86_64-pc-windows-msvc.zip` 与 Release 级 `SHA256SUMS`。校验归档、解压，
@@ -58,13 +76,13 @@ CC Switch 集成，可传 `-SkipClaudeCode`。
 `-ForceMcpRegistration`。安装和 `-VerifyOnly` 都要求精确九工具 manifest，正常安装
 还会真实调用全部九个工具。
 
-检测到 CC Switch 时，安装器会打开其官方 `ccswitch://` 确认框，并一次把 FastCtx
-启用到 Claude、Codex、Gemini、Grok Build、OpenCode 和 Hermes。CC Switch 把 MCP
-保存在独立的全局数据库中，而不是每个供应商快照里，因此只需导入一次，切换供应商时
-仍会重新投影 FastCtx；不应向每个供应商复制易漂移的 MCP 文本。安装器不会直接修改
-CC Switch SQLite，也不会绕过安全确认。建议先升级到 CC Switch v3.19.0 或更高版本，
-核对确认框中的命令、参数与环境后点击 **Import**。可用 `-SkipCcSwitch` 跳过、
-`-NoLaunchCcSwitch` 执行无界面安装，或用 `-RequireCcSwitch` 要求协议必须已注册。
+CC Switch 默认导入 Claude Code 和 Codex，加 `-SkipClaudeCode` 时默认只导入 Codex。
+可用 `-CcSwitchApps 'claude,codex,gemini'` 指定范围，或用 `-SkipCcSwitch` 跳过。
+核对命令、参数、环境与超时（启动 120 秒、工具 300 秒）后点击 **Import**。
+已有同名条目可能只合并应用开关。若条目陈旧或没有弹窗，在安装命令末尾加
+`-NoLaunchCcSwitch` 重新运行，把打印出的服务器 JSON 粘贴到 CC Switch 的 MCP 编辑器中，
+更新 `fastctx`。切换供应商后再检查一次。使用 CC Switch 同步 Codex 提示词时，
+把包内 `fastctx-agent-guidance.md` 里的规则区块合并到正在使用的提示词，保留原有其他内容。
 
 受管 Agent 规则要求：支持的本地操作优先使用 FastCtx；同一目标必须连续三次合理且
 每次根据上次错误修正命令、路径、参数或策略后仍失败，才可降级到原生 PowerShell 或
@@ -75,7 +93,9 @@ checkout 中显式传 `-BuildFromSource` 才会编译。仓库链接安装合同
 CC Switch 行为和降级边界见 [Release 安装说明](./docs/install-windows-release.md)与
 [Windows 集成说明](./docs/fastctx-windows-integration.md)。
 
-### 面向 AI 智能体的快速、上下文高效的仓库工具。
+### 上游用法参考
+
+以下 npm 命令对应上游发行渠道。要使用本仓库的 Windows 修复和自动配置，请使用页面顶部的 ZIP。
 
 FastCtx 是一个纯本地的 Rust 工具运行时，通过 MCP 提供文件读取、内容搜索、文件查找、批量替换和 Bash 命令执行能力。
 

@@ -58,6 +58,16 @@ binary before copying it to the stable user path. The Windows Release archive
 contains the complete flat installer and an internal checksum manifest, so a
 source checkout or Rust toolchain is not required.
 
+## Windows 0.3.1 maintenance build
+
+The `windows-0.3.1-20261012` package uses the checked-in Windows executable
+with build ID `8633661ac0e0f3b4`. The source, Cargo.lock, rustc 1.88.0,
+release profile and default PDF feature match the tested desktop build.
+Compiler path remapping removes local build paths from diagnostics. This
+changes the executable hash. The package version string remains 0.3.1.
+The build ID includes source line endings, so check redistributed binaries
+against `checksums/SHA256SUMS`. The original v0.3.1 tag remains available.
+
 ## Updating From Upstream
 
 1. Fetch the latest upstream commit and record its exact SHA.

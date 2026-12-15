@@ -1,6 +1,38 @@
 # Install FastCtx on Windows
 
-This archive is self-contained for Windows x64. It installs the prebuilt `fastctx.exe`; Rust, Cargo, and Node.js are not required.
+## Windows x64 快速安装（Codex / CC Switch）
+
+此包包含 Windows 多会话断连修复。安装前请装好 Git for Windows，退出正在使用旧版 FastCtx 的客户端。
+将 ZIP 完整解压到一个空文件夹，在该文件夹打开 PowerShell，选择一条命令运行。
+
+```powershell
+# 只配置 Codex。已安装 CC Switch 时确认导入到 Codex。
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-fastctx-windows.ps1 -SkipClaudeCode
+
+# 同时配置 Codex 与 Claude Code。需要已安装 Claude Code CLI。
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-fastctx-windows.ps1
+```
+
+1. 安装器会检查校验和、自动寻找 Git Bash、写入用户级配置和 FastCtx 规则，并调用九个工具自检。
+   如果找不到 Git Bash，在命令末尾加 `-GitBash "C:\Program Files\Git\bin\bash.exe"`，换成实际路径。
+2. 使用 CC Switch 时，核对导入窗口再点 **Import**。已有同名条目可能沿用旧配置。
+   此时在所选命令末尾加 `-NoLaunchCcSwitch` 重跑，复制终端打印的服务器 JSON，
+   在 CC Switch 的 MCP 页面编辑原有的 `fastctx`，保留所需应用开关。未弹出窗口也可这样手动添加。
+   如果启用了 CC Switch 的 Codex 提示词同步，请同时将包内 `fastctx-agent-guidance.md` 的完整区块合并进当前提示词，避免重复。
+3. 如果提示已有不同的 `fastctx`，先核对旧定义、备份自定义设置。确认替换后才在安装命令末尾加
+   `-ForceMcpRegistration`。安装器不会直接写 CC Switch 数据库。
+4. 完全重启 Codex，开新会话测试读取文件。切换供应商后再检查一次。只装 Codex 时可在解压目录运行
+   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-fastctx-windows.ps1 -SkipClaudeCode -VerifyOnly`。
+   它检查本机配置及工具，不检查 CC Switch 数据库。
+
+正常配置为 `%USERPROFILE%\.fastctx\bin\fastctx.exe`，参数 `serve --enable-shell`，启动超时 120 秒，
+工具超时 300 秒。环境中的 HOME、USERPROFILE、CODEX_HOME 和 FASTCTX_BASH 都应指向本机目录。
+如果显示 `falling back to a full standalone MCP server` 且工具正常，这是受限 Windows 环境下的预期行为。
+断连后先确认上次写入或命令的结果，避免重复执行。
+
+## English
+
+The Windows x64 archive includes a prebuilt `fastctx.exe`. For Codex only, install Git for Windows, exit clients using FastCtx, and run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-fastctx-windows.ps1 -SkipClaudeCode` from a fresh extraction. Restart Codex after installation. For an existing CC Switch entry, add `-NoLaunchCcSwitch` to print the server JSON and update the existing MCP entry in the editor. If CC Switch manages your Codex prompt, merge the packaged guidance block into that prompt once.
 
 ## Give an AI agent only the repository link
 
@@ -29,7 +61,7 @@ The bootstrap follows GitHub's latest stable Release download redirect (or an ex
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
-  -File $bootstrap -Tag v0.3.1
+  -File $bootstrap -Tag windows-0.3.1-20261012
 ```
 
 ## Prerequisites

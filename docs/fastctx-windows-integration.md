@@ -25,6 +25,13 @@ cwd、环境变量、shell 开关和取消信号，不能跨会话假定 cwd。
   store，`job_kill` 终止整棵进程树；
 - `serve` 的 stdio 协议是一行一个 JSON-RPC 消息，不使用 `Content-Length` 帧。
 
+## Windows 多会话修复
+
+Windows 在清理受限 Job 中的首个客户端时，可能连带结束同一 Job 中的共享服务。
+修复版在无法安全独立启动时使用独立 MCP 服务，并对命名管道忙、启动锁竞争进行有限等待。
+通过 `restricted_windows_job_cleanup_does_not_disconnect_another_client` 可验证第二个客户端仍能读文件。
+升级时请重启使用旧程序的客户端。完整操作见[安装与升级](./install-windows-release.md)。
+
 ## 只用仓库链接安装
 
 当前仓库已经公开，智能体只需这个链接即可获取 raw bootstrap 和 Release 地址。如果使用私有
@@ -45,7 +52,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap
 
 该引导器只接受规范的 `owner/repository` 名，跟随 GitHub 的最新稳定 Release 下载重定向，
 只从构造出的 GitHub HTTPS 地址获取精确命名的 Windows ZIP 与 Release 级 `SHA256SUMS`，
-校验归档后才解压并调用包内安装器，不调用受限流影响的 GitHub API。`-Tag v0.3.1` 可固定版本。
+校验归档后才解压并调用包内安装器，不调用受限流影响的 GitHub API。`-Tag windows-0.3.1-20261012` 可固定版本。
 
 ## 从 Release 手动安装
 
@@ -164,8 +171,8 @@ CC Switch 必须显示导入确认；安装器不能也不会自动点击确认�
 原服务器定义，只合并新增应用开关，因此陈旧定义应先在 CC Switch 中检查或删除。
 
 - `-SkipCcSwitch`：完全跳过 CC Switch；
-- `-CcSwitchApps`：指定导入的应用集合，默认 `claude,codex`；
-- `-NoLaunchCcSwitch`：生成并验证载荷，但不打开外部应用；
+- `-CcSwitchApps`：指定导入的应用集合，默认 `claude,codex`，使用 `-SkipClaudeCode` 时默认仅 `codex`；
+- `-NoLaunchCcSwitch`：安装时输出本机对应的服务器 JSON，供手动编辑现有条目使用；
 - `-RequireCcSwitch`：没有注册协议时失败；
 - `-VerifyOnly`：只报告协议是否注册，不读取或写入 CC Switch 数据库。
 
@@ -213,7 +220,7 @@ API 可能不适用。即使属于明确边界，也要保留三次经过修正�
 - FastCtx 配置、Codex MCP 表和标准预算有效；
 - Claude Code 用户级 MCP 定义与期望完全一致（除非显式 `-SkipClaudeCode`）；
 - Claude/Codex 生效说明文件中只有一个精确受管块；
-- CC Switch 深链载荷包含稳定命令、标准预算和全部六个受支持应用；只读验证不检查数据库；
+- CC Switch 深链载荷包含稳定命令、标准预算、120/300 秒超时和所选应用；只读验证不检查数据库；
 - MCP `initialize` 成功，`tools/list` 恰好返回九个工具；
 - `verify-fastctx-mcp.ps1` 在一次性用户目录中真实调用九个工具并清理 job 与测试文件。
 

@@ -134,6 +134,12 @@ if ($VerifyOnly) {
 }
 if ($NoLaunch) {
   Write-Log 'CC Switch launch was disabled; the verified import link was generated without opening another application'
+  if (-not $PassThru) {
+    $encoded = [System.Uri]::UnescapeDataString(($uri -split '&config=', 2)[1])
+    $json = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($encoded))
+    Write-Log 'To update an existing fastctx entry, use this server JSON in the CC Switch MCP editor:'
+    Write-Host ((($json | ConvertFrom-Json).mcpServers.fastctx) | ConvertTo-Json -Depth 8)
+  }
   return
 }
 if (-not $available) {
@@ -144,3 +150,4 @@ if (-not $available) {
 Start-Process -FilePath $uri
 Write-Log "opened the official CC Switch import confirmation for: $TargetAppDisplay"
 Write-Log 'review the displayed command, arguments, and environment, then confirm Import in CC Switch'
+Write-Log 'Existing fastctx entries may keep their old settings. Check the command and both timeouts (120/300). Use -NoLaunchCcSwitch to print the server JSON.'

@@ -1,6 +1,12 @@
 <!-- fastctx:begin -->
 ## FastCtx tool routing
 
+Keep using FastCtx while the matching tool succeeds. Use the host's
+`apply_patch` for manual or semantic edits. Use a native tool directly when
+the task needs a Windows-only API. Do not run `fastctx apply` or
+`fastctx unapply` unless explicitly requested. The installer manages this
+profile and its output budgets.
+
 For local file reads, content searches, and path searches, prefer the FastCtx MCP
 tools — `mcp__fastctx__read`, `mcp__fastctx__grep`, and `mcp__fastctx__glob` —
 over `cat`/`Get-Content`, `rg`/`findstr`/`Select-String`, and recursive
@@ -24,6 +30,9 @@ failed. Every retry must correct the command, path, arguments, or strategy
 based on the previous failure. Never repeat an unchanged failing call merely
 to reach three attempts. When falling back after the third corrected failure,
 briefly state that FastCtx failed and why.
+
+If a connection closes during a write or command, check its effects before
+retrying. A lost response does not establish whether the action ran.
 
 Specialized host tools such as `apply_patch` remain exempt. Use them directly
 for generated content, semantic rewrites, or small local edits; do not force

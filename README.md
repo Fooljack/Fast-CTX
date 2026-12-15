@@ -2,6 +2,27 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
+## Windows x64 · Codex + CC Switch
+
+**[下载修复版 ZIP](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.1-20261012/fastctx-x86_64-pc-windows-msvc.zip)** · [中文安装和旧版升级](./docs/install-windows-release.md) · [SHA256SUMS](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.1-20261012/SHA256SUMS)
+
+先安装 Git for Windows，退出正在使用旧版 FastCtx 的客户端。完整解压 ZIP，在解压目录打开 PowerShell。
+只配置 Codex 和可选的 CC Switch 时，运行下面这一条命令。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-fastctx-windows.ps1 -SkipClaudeCode
+```
+
+有 CC Switch 时，核对导入窗口后点 **Import**。已有同名条目或没有弹窗时，在命令末尾加
+`-NoLaunchCcSwitch` 重新运行，用输出的服务器 JSON 更新 MCP 中的 `fastctx`。完全重启 Codex 后开新会话。
+如需同时配置已安装的 Claude Code，去掉 `-SkipClaudeCode`。
+
+**Windows multi-session fix** · [Download the verified package](https://github.com/Fooljack/Fast-CTX/releases/tag/windows-0.3.1-20261012).
+The command above installs Codex and optionally imports into CC Switch. Install Git for Windows first.
+Exit old clients, extract into an empty folder, run the command there, and restart Codex.
+For an existing CC Switch entry, add `-NoLaunchCcSwitch` and paste the printed server JSON into its MCP editor.
+The executable still reports 0.3.1. Check the [executable hash](./checksums/SHA256SUMS) to distinguish this build from the original v0.3.1.
+
 > This is the Fooljack Windows-hardened fork of
 > [yc-duan/fastctx](https://github.com/yc-duan/fastctx), synchronized to upstream
 > `v0.2.4` (`86dac0c99efae7859ed2be468f68c16e58f5e16a`). The full upstream source is
@@ -35,7 +56,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap
 The bootstrap follows GitHub's latest stable Release redirect, downloads exactly the
 Windows ZIP and Release-level `SHA256SUMS` from constructed HTTPS GitHub URLs,
 verifies the archive, and delegates to its packaged installer without calling the
-rate-limited GitHub API. Use `-Tag v0.3.1` to pin this release instead of following
+rate-limited GitHub API. Use `-Tag windows-0.3.1-20261012` to pin this release instead of following
 `latest`.
 
 For a manual installation, download `fastctx-x86_64-pc-windows-msvc.zip` and the
@@ -82,8 +103,8 @@ not read them ignore them. CC Switch stores MCP servers globally rather than ins
 individual provider snapshots, so this one import remains active across provider
 switches.
 
-The installer never edits the CC Switch SQLite database or bypasses its security
-confirmation. Update CC Switch to v3.19.0 or newer, review the displayed command,
+With `-SkipClaudeCode`, the default import targets only Codex. The installer leaves
+the CC Switch database to the app. In the confirmation dialog, review the displayed command,
 arguments, and environment, then click **Import**. Use `-SkipCcSwitch` to opt out,
 `-NoLaunchCcSwitch` for a headless run, or `-RequireCcSwitch` to require a
 registered protocol handler.
@@ -101,7 +122,9 @@ and [the Windows integration guide](./docs/fastctx-windows-integration.md) for
 the repository-link contract, checksums, host paths, conflict handling, CC Switch
 behavior, and fallback boundaries.
 
-### Fast, context-efficient repository tools for AI agents.
+### Upstream usage reference
+
+The npm commands below refer to the upstream distribution. Use the Windows package above for this fork's fixes and configuration.
 
 FastCtx is a local Rust tool runtime. It provides file reading, content search, file discovery, batch replacement, and Bash command execution through MCP.
 

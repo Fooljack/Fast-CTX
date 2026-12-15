@@ -447,6 +447,7 @@ function Invoke-CcSwitchIntegration {
     CodexHome = $ExpectedEnvironment.CODEX_HOME
   }
   if ($CcSwitchApps) { $parameters.Apps = $CcSwitchApps }
+  elseif ($SkipClaudeCode) { $parameters.Apps = 'codex' }
   if ($NoLaunchCcSwitch) { $parameters.NoLaunch = $true }
   if ($RequireCcSwitch) { $parameters.RequireCcSwitch = $true }
   if ($Preflight) { $parameters.PreflightOnly = $true }

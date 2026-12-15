@@ -81,8 +81,27 @@ try {
     SkipClaudeCode = $true
     NoLaunchCcSwitch = $true
   }
-  & $installer @installParams
-  & $installer @installParams -VerifyOnly
+  function Assert-CodexOnlyImport {
+    param([object[]]$OutputLines)
+    $links = @($OutputLines | Where-Object { $_ -is [string] -and $_.StartsWith('ccswitch://v1/import?') })
+    if (-not $links.Count) { throw 'Missing CC Switch import link' }
+    foreach ($link in $links) {
+      $query = @{}
+      foreach ($part in ([uri]$link).Query.TrimStart('?').Split('&')) {
+        $pair = $part.Split('=', 2)
+        $query[$pair[0]] = [uri]::UnescapeDataString($pair[1])
+      }
+      if ($query.apps -cne 'codex') { throw "Unexpected CC Switch apps: $($query.apps)" }
+      $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($query.config))
+      $server = ($json | ConvertFrom-Json).mcpServers.fastctx
+      if ($server.startup_timeout_sec -ne 120 -or $server.tool_timeout_sec -ne 300 -or
+          $server.command -cne (Join-Path $fastctxHome 'bin\fastctx.exe')) {
+        throw 'Packaged CC Switch profile differs from the Codex profile'
+      }
+    }
+  }
+  Assert-CodexOnlyImport -OutputLines @(& $installer @installParams -CcSwitchApps 'codex')
+  Assert-CodexOnlyImport -OutputLines @(& $installer @installParams -VerifyOnly)
 
   $stableBinary = Join-Path $fastctxHome 'bin\fastctx.exe'
   $agents = Join-Path $codexHome 'AGENTS.md'
