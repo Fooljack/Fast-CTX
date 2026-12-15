@@ -752,7 +752,7 @@ fn stdio_mcp_is_tool_only_lists_tools_and_never_returns_structured_content() {
     assert!(called["result"].get("structuredContent").is_none());
     assert_eq!(called["result"]["content"][0]["type"], "text");
 
-    // Both discovery methods keep the rmcp default: an empty list, which answers "this server
+    // Both discovery methods keep the legacy reply: an empty list, which answers "this server
     // has none" without failing. Rejecting them instead (0.2.2) made every misrouted call a
     // failure, and a failed call makes models retry with a different `server` argument rather
     // than switch tools, which is the chain of invented server names users hit (2026-08-01).

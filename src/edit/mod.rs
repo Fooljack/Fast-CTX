@@ -80,18 +80,20 @@ impl ReplaceService {
 
     /// Applies one regex plan across all candidates after a full blast-radius count.
     pub fn replace(&self, request: ReplaceRequest) -> ToolResponse {
-        self.replace_with_limit(
+        self.replace_cancellable(
             request,
             crate::control::settings::DEFAULT_REPLACE_FILE_LIMIT_MIB as u64,
+            &tokio_util::sync::CancellationToken::new(),
         )
     }
 
-    pub(crate) fn replace_with_limit(
+    pub(crate) fn replace_cancellable(
         &self,
         request: ReplaceRequest,
         max_file_size_mib: u64,
+        cancelled: &tokio_util::sync::CancellationToken,
     ) -> ToolResponse {
-        replace::replace(self, request, max_file_size_mib)
+        replace::replace(self, request, max_file_size_mib, cancelled)
     }
 }
 
@@ -135,6 +137,52 @@ mod tests {
             encoding: None,
             fallback_encoding: None,
         }
+    }
+
+    #[test]
+    fn deleting_last_word_removes_the_actual_logical_newline_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let editor = ReplaceService::new();
+        let path = temp.path().join("mixed.txt");
+        for (input, expected) in [
+            ("a\r\nb\r\nc\nEND", "a\r\nb\r\nc"),
+            ("a\nb\nc\r\nEND", "a\nb\nc"),
+            ("a\nb\nc\r\r\nEND", "a\nb\nc\r"),
+        ] {
+            for utf16 in [false, true] {
+                let encode = |s: &str| {
+                    if utf16 {
+                        std::iter::once(0xfeff_u16)
+                            .chain(s.encode_utf16())
+                            .flat_map(u16::to_le_bytes)
+                            .collect::<Vec<_>>()
+                    } else {
+                        s.as_bytes().to_vec()
+                    }
+                };
+                std::fs::write(&path, encode(input)).unwrap();
+                let reply = editor.replace(request(&path, "END", ""));
+                assert!(!reply.is_error, "{reply:?}");
+                assert_eq!(std::fs::read(&path).unwrap(), encode(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_before_publication_preserves_existing_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("cancel.txt");
+        std::fs::write(&path, b"before").unwrap();
+        let cancelled = tokio_util::sync::CancellationToken::new();
+        let signal = cancelled.clone();
+        set_before_commit_hook(move |_| signal.cancel());
+        let response = ReplaceService::new().replace_cancellable(
+            request(&path, "before", "after"),
+            64,
+            &cancelled,
+        );
+        assert!(response_text(&response).contains("cancelled"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"before");
     }
 
     #[test]

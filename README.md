@@ -4,7 +4,7 @@
 
 ## Windows x64 · Codex + CC Switch
 
-**[下载修复版 ZIP](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.1-20261012.2/fastctx-x86_64-pc-windows-msvc.zip)** · [中文安装和旧版升级](./docs/install-windows-release.md) · [SHA256SUMS](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.1-20261012.2/SHA256SUMS)
+**[下载修复版 ZIP](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.2/fastctx-x86_64-pc-windows-msvc.zip)** · [中文安装和旧版升级](./docs/install-windows-release.md) · [SHA256SUMS](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.2/SHA256SUMS)
 
 先安装 Git for Windows，退出正在使用旧版 FastCtx 的客户端。完整解压 ZIP，在解压目录打开 PowerShell。
 只配置 Codex 和可选的 CC Switch 时，运行下面这一条命令。
@@ -17,11 +17,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-fastctx-window
 `-NoLaunchCcSwitch` 重新运行，用输出的服务器 JSON 更新 MCP 中的 `fastctx`。完全重启 Codex 后开新会话。
 如需同时配置已安装的 Claude Code，去掉 `-SkipClaudeCode`。
 
-**Windows multi-session fix** · [Download the verified package](https://github.com/Fooljack/Fast-CTX/releases/tag/windows-0.3.1-20261012.2).
+**Windows x64 · 0.3.2** · [Download the verified package](https://github.com/Fooljack/Fast-CTX/releases/tag/windows-0.3.2).
 The command above installs Codex and optionally imports into CC Switch. Install Git for Windows first.
 Exit old clients, extract into an empty folder, run the command there, and restart Codex.
 For an existing CC Switch entry, add `-NoLaunchCcSwitch` and paste the printed server JSON into its MCP editor.
-The executable still reports 0.3.1. Check the [executable hash](./checksums/SHA256SUMS) to distinguish this build from the original v0.3.1.
+Run `.\fastctx.exe --version` in the extracted folder and check the [executable hash](./checksums/SHA256SUMS).
+This Windows release reduces long-session memory growth, speeds up batch reads and fixes job output and replacement bugs.
+See [measurements and trade-offs (中文)](./docs/architecture-0.3.2.zh-CN.md). Linux and macOS archives remain at v0.3.1.
 
 > This is the Fooljack Windows-hardened fork of
 > [yc-duan/fastctx](https://github.com/yc-duan/fastctx), synchronized to upstream
@@ -56,7 +58,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap
 The bootstrap follows GitHub's latest stable Release redirect, downloads exactly the
 Windows ZIP and Release-level `SHA256SUMS` from constructed HTTPS GitHub URLs,
 verifies the archive, and delegates to its packaged installer without calling the
-rate-limited GitHub API. Use `-Tag windows-0.3.1-20261012.2` to pin this release instead of following
+rate-limited GitHub API. Use `-Tag windows-0.3.2` to pin this release instead of following
 `latest`.
 
 For a manual installation, download `fastctx-x86_64-pc-windows-msvc.zip` and the

@@ -288,6 +288,19 @@ impl JobManager {
         match host::launch_supervisor(executable, &spec) {
             Ok(()) => {
                 self.background.track_id(&job_id, SystemTime::now());
+                // Metadata precedes READY. Never turn a successful start into
+                // a failed request because an optional warning could not fit.
+                #[cfg(windows)]
+                if let Ok(Some(meta)) = store::read_json::<model::JobMeta>(
+                    &job_dir.join(model::META_FILE),
+                    "job metadata",
+                ) && let Some(warning) = meta.isolation_warning
+                {
+                    let with_note = format!("(Note: {warning})\n{terminal}");
+                    if estimate_tokens(&with_note) <= budget.value {
+                        return ToolResponse::text(with_note);
+                    }
+                }
                 ToolResponse::text(terminal)
             }
             Err(error) => {
@@ -629,10 +642,9 @@ fn load_output_snapshot(
             }
             let suffix =
                 log.read_suffix_bounded(unread_first, total_lines, max_lines, max_bytes)?;
+            // Only select_lines knows how much of the prefix actually fits.
+            // Removing the overlap here can leave a one-line tail.
             tail = suffix.lines;
-            if let Some(last_head) = head.last().map(|line| line.seq) {
-                tail.retain(|line| line.seq > last_head);
-            }
         }
     }
     let legacy_loss = log.had_irretrievable_loss() || unread_first > requested_first;

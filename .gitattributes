@@ -1,3 +1,9 @@
+# The frozen compatibility manifest hashes the generator and verifier as well
+# as their fixtures. Windows checkouts must preserve the original LF bytes.
+tools/verify-v011-assets.py text eol=lf
+tools/compat-v011-capture/** text eol=lf
+tests/compat/v0_1_1/**/*.json text eol=lf
+tests/compat/v0_1_1/**/*.sha256 text eol=lf
 tests/compat/v0_1_1/cases/**/expected.text -text
 tests/compat/v0_1_1/raw/** -text
 checksums/SHA256SUMS text eol=lf

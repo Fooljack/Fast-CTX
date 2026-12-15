@@ -146,7 +146,8 @@ struct LineCollector {
     decoded_any: bool,
     last_was_newline: bool,
     rendered: Vec<String>,
-    body_tokens: LineTokenCounter,
+    body_bytes: usize,
+    body_tokens: Option<LineTokenCounter>,
     storage_saturated: bool,
     total_lines: usize,
     stopped_early: bool,
@@ -166,14 +167,37 @@ impl LineCollector {
             decoded_any: false,
             last_was_newline: false,
             rendered: Vec::new(),
-            body_tokens: LineTokenCounter::default(),
+            body_bytes: 0,
+            body_tokens: None,
             storage_saturated: false,
             total_lines: 0,
             stopped_early: false,
         }
     }
 
-    fn push(&mut self, text: &str) -> bool {
+    fn push(&mut self, mut text: &str) -> bool {
+        // Preserve full-stream decoding and line counts. Outside the requested
+        // window only LF affects the result, so skip character-by-character work.
+        if !text.is_empty()
+            && (self.line_number < self.offset
+                || (self.total_is_known
+                    && (self.line_number > self.request_end || self.storage_saturated)))
+        {
+            let lines = text.bytes().filter(|&byte| byte == b'\n').count();
+            let next = self.line_number.saturating_add(lines);
+            self.decoded_any = true;
+            if next < self.offset || self.line_number >= self.offset {
+                self.line_number = next;
+                return true;
+            }
+            let skip = self.offset - self.line_number;
+            let (end, _) = text
+                .match_indices('\n')
+                .nth(skip - 1)
+                .expect("counted LF exists");
+            self.line_number = self.offset;
+            text = &text[end + 1..];
+        }
         for ch in text.chars() {
             self.decoded_any = true;
             if self.line_number > self.request_end && !self.total_is_known {
@@ -227,9 +251,24 @@ impl LineCollector {
                 )
             };
             let rendered = format!("{}\t{content}", self.line_number);
-            let body_tokens = self.body_tokens.push(&rendered);
+            // o200k is a byte-level tokenizer. While all rendered bytes fit,
+            // the conservative per-line count is also guaranteed to fit.
+            self.body_bytes = self
+                .body_bytes
+                .saturating_add(rendered.len())
+                .saturating_add(usize::from(!self.rendered.is_empty()));
+            let over_budget = self.body_bytes > self.budget && {
+                let counter = self.body_tokens.get_or_insert_with(|| {
+                    let mut counter = LineTokenCounter::default();
+                    for previous in &self.rendered {
+                        counter.push(previous);
+                    }
+                    counter
+                });
+                counter.push(&rendered) > self.budget
+            };
             self.rendered.push(rendered);
-            if body_tokens > self.budget {
+            if over_budget {
                 self.storage_saturated = true;
                 if !self.total_is_known {
                     self.reset_line();
@@ -292,7 +331,7 @@ impl LineCollector {
                 self.total_is_known,
             );
             let output = assemble_text(&self.rendered, &notes);
-            if estimate_tokens(&output) <= budget.value {
+            if output.len() <= budget.value || estimate_tokens(&output) <= budget.value {
                 return ToolResponse::text(output);
             }
             if self.rendered.pop().is_none() {

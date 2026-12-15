@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 const MAX_CANDIDATES: usize = 10_000;
 const MAX_STORED_PREVIEWS: usize = 100_000;
+const WRITE_RECEIPT: &str = "(Partial: changes applied. Check files before further edits.)";
 
 #[derive(Debug)]
 struct AnalyzedFile {
@@ -44,7 +45,11 @@ pub(super) fn replace(
     editor: &ReplaceService,
     request: ReplaceRequest,
     max_file_size_mib: u64,
+    cancelled: &tokio_util::sync::CancellationToken,
 ) -> ToolResponse {
+    if cancelled.is_cancelled() {
+        return ToolResponse::error("Replacement cancelled; nothing written.");
+    }
     let budget = match edit_token_budget() {
         Ok(budget) => budget,
         Err(error) => return ToolResponse::error(error),
@@ -115,6 +120,9 @@ pub(super) fn replace(
     let mut total_matches = 0_usize;
     let mut preview_slots = preview_slot_limit(dry_run, budget);
     for candidate in candidates {
+        if cancelled.is_cancelled() {
+            return ToolResponse::error("Replacement cancelled; nothing written.");
+        }
         let opened = open_candidate(
             &candidate.display,
             request.encoding.as_deref(),
@@ -239,6 +247,21 @@ pub(super) fn replace(
         );
     }
 
+    // A status error after a successful edit can lead a caller to replay it.
+    // Guarantee space for an unambiguous receipt before the first write.
+    let mut budget = budget;
+    if !analyzed.is_empty() && budget < WRITE_RECEIPT.len() {
+        let required = estimate_tokens(WRITE_RECEIPT);
+        budget = match tool_token_budget_for_required(GLOBAL_TOKEN_BUDGET_ENV, required) {
+            Ok(available) if available.value >= required => available.value,
+            Ok(_) => {
+                return ToolResponse::error(format!(
+                    "FASTCTX_TOKEN_BUDGET={budget} cannot fit a replacement receipt; nothing written."
+                ));
+            }
+            Err(error) => return ToolResponse::error(error),
+        };
+    }
     let mut successes = Vec::new();
     let mut failures = planning_failures;
     let mut written_replacements = 0_usize;
@@ -249,6 +272,13 @@ pub(super) fn replace(
             .then_with(|| left.path.as_bytes().cmp(right.path.as_bytes()))
     });
     for (original_index, file) in ordered {
+        if cancelled.is_cancelled() {
+            return if successes.is_empty() {
+                ToolResponse::error("Replacement cancelled; nothing written.")
+            } else {
+                ToolResponse::text(WRITE_RECEIPT)
+            };
+        }
         let path = Path::new(&file.path);
         let name_process_lock = editor.path_locks.for_identity(&file.name_identity);
         let _name_process_guard = name_process_lock.lock().unwrap();
@@ -350,7 +380,7 @@ pub(super) fn replace(
             written_replacements = written_replacements.saturating_add(built.matches);
             continue;
         }
-        match document.commit(&built.bytes) {
+        match document.commit(&built.bytes, cancelled) {
             Ok(()) => {
                 successes.push((original_index, file.path.clone(), built.matches));
                 written_replacements = written_replacements.saturating_add(built.matches);
@@ -374,14 +404,19 @@ pub(super) fn replace(
             .then_with(|| left.message.as_bytes().cmp(right.message.as_bytes()))
     });
 
-    format_apply(
+    let report = format_apply(
         &successes,
         &skipped,
         &failures,
         written_replacements,
         budget,
         &fallback_note(&analyzed, fallback_label),
-    )
+    );
+    if report.is_error && !successes.is_empty() {
+        ToolResponse::text(WRITE_RECEIPT)
+    } else {
+        report
+    }
 }
 
 fn preview_slot_limit(dry_run: bool, budget: usize) -> usize {
@@ -529,19 +564,6 @@ impl ReplacementOutput {
         }
         Ok(())
     }
-
-    fn remove_suffix(&mut self, suffix: &[u8]) {
-        let suffix_is_present = self
-            .bytes
-            .as_ref()
-            .is_none_or(|output| output.ends_with(suffix));
-        if suffix_is_present && self.len >= suffix.len() {
-            self.len -= suffix.len();
-            if let Some(output) = &mut self.bytes {
-                output.truncate(self.len);
-            }
-        }
-    }
 }
 
 fn validate_replacement(
@@ -675,12 +697,16 @@ impl<'a> ReplacementPass<'a> {
             &mut self.result_ends_newline,
         );
 
-        let newline = self.document.encode_for_target("\n")?;
         if self.document.trailing_newline() && !self.result_ends_newline {
+            let newline = self.document.encode_for_target("\n")?;
             self.output
                 .extend(&newline, &self.path, self.max_result_size_mib)?;
-        } else if !self.document.trailing_newline() && self.result_ends_newline {
-            self.output.remove_suffix(&newline);
+        } else if !self.document.trailing_newline()
+            && self.result_ends_newline
+            && let Some(bytes) = &mut self.output.bytes
+        {
+            self.document.remove_final_newline(bytes)?;
+            self.output.len = bytes.len();
         }
         Ok((self.output, self.matches))
     }

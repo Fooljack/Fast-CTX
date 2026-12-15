@@ -1249,6 +1249,9 @@ fn start_persistent_job(home: &Path, command: &str) -> String {
         }),
     );
     let body = mcp_text(&started)
+        .lines()
+        .last()
+        .unwrap()
         .strip_prefix("(Complete: job ")
         .and_then(|value| value.strip_suffix(".)"))
         .expect("run_background must return its stable start terminal");

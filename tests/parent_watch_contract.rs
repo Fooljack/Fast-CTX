@@ -79,6 +79,9 @@ fn parent_watch_ends_foreground_work_but_preserves_detached_background_jobs() {
     );
     let started = wait_for_response(&background.response_path, 2, PROCESS_DEADLINE);
     let body = mcp_text(&started)
+        .lines()
+        .last()
+        .unwrap()
         .strip_prefix("(Complete: job ")
         .and_then(|value| value.strip_suffix(".)"))
         .expect("run_background must return its durable start terminal");

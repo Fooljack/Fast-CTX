@@ -9,9 +9,9 @@
 
 ## Claude Code、Codex 与 CC Switch 的 Windows 一键安装
 
-### Windows x64 多会话断连修复版
+### Windows x64 0.3.2 · 长会话与批量读取优化
 
-**[下载 Windows ZIP](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.1-20261012.2/fastctx-x86_64-pc-windows-msvc.zip)** · [安装与升级说明](./docs/install-windows-release.md) · [校验值](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.1-20261012.2/SHA256SUMS)
+**[下载 Windows ZIP](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.2/fastctx-x86_64-pc-windows-msvc.zip)** · [安装与升级说明](./docs/install-windows-release.md) · [校验值](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.2/SHA256SUMS)
 
 安装 Git for Windows，退出使用旧版 FastCtx 的客户端，将 ZIP 完整解压到空文件夹。
 只用 Codex 和可选的 CC Switch 时，在解压文件夹打开 PowerShell，运行一条命令即可。
@@ -21,7 +21,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-fastctx-window
 ```
 
 如需同时注册已安装的 Claude Code，去掉 `-SkipClaudeCode`。导入后重启客户端并开新会话。
-修复版仍显示 `0.3.1`。旧版与修复版可通过 [EXE 校验值](./checksums/SHA256SUMS) 区分。
+在解压目录运行 `.\fastctx.exe --version` 应显示 `fastctx 0.3.2`，可核对 [EXE 校验值](./checksums/SHA256SUMS)。
+本版降低长会话内存占用，优化批量读取，修复后台任务输出缺行和替换写入问题。
+详见[架构审计、性能对比与限制](./docs/architecture-0.3.2.zh-CN.md)。Linux 和 macOS 下载包沿用 v0.3.1。
 
 ```powershell
 Get-FileHash "$env:USERPROFILE\.fastctx\bin\fastctx.exe" -Algorithm SHA256
@@ -50,7 +52,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap
 
 引导脚本会跟随 GitHub 的最新稳定 Release 下载重定向，只从构造出的 GitHub HTTPS
 地址下载 Windows ZIP 与 Release 级 `SHA256SUMS`，校验归档后调用包内安装器；它不调用
-受限流影响的 GitHub API。需要固定复现时传 `-Tag windows-0.3.1-20261012.2`，而不是跟随 `latest`。
+受限流影响的 GitHub API。需要固定复现时传 `-Tag windows-0.3.2`，而不是跟随 `latest`。
 
 手动安装时，从同一个 GitHub Release 下载
 `fastctx-x86_64-pc-windows-msvc.zip` 与 Release 级 `SHA256SUMS`。校验归档、解压，

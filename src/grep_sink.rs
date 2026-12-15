@@ -86,15 +86,18 @@ pub(crate) struct LineMatchSpan {
 }
 
 #[derive(Clone, Debug)]
-struct TextRange {
-    backing: Arc<SearchText>,
-    range: Range<u64>,
-    cached: OnceLock<Arc<str>>,
+enum TextRange {
+    Source {
+        backing: Arc<SearchText>,
+        range: Range<u64>,
+        cached: OnceLock<Arc<str>>,
+    },
+    Detached(Arc<str>),
 }
 
 impl TextRange {
     fn new(backing: Arc<SearchText>, range: Range<u64>) -> Self {
-        Self {
+        Self::Source {
             backing,
             range,
             cached: OnceLock::new(),
@@ -102,15 +105,22 @@ impl TextRange {
     }
 
     fn as_str(&self) -> io::Result<&str> {
-        if let Some(text) = self.cached.get() {
+        let (backing, range, cached) = match self {
+            Self::Detached(text) => return Ok(text),
+            Self::Source {
+                backing,
+                range,
+                cached,
+            } => (backing, range, cached),
+        };
+        if let Some(text) = cached.get() {
             return Ok(text);
         }
-        match self.backing.range_str(self.range.clone())? {
+        match backing.range_str(range.clone())? {
             RangeText::Borrowed(text) => Ok(text),
             RangeText::Owned(text) => {
-                let _ = self.cached.set(text);
-                Ok(self
-                    .cached
+                let _ = cached.set(text);
+                Ok(cached
                     .get()
                     .expect("the captured temp range was initialized"))
             }
@@ -118,7 +128,18 @@ impl TextRange {
     }
 
     fn len(&self) -> usize {
-        usize::try_from(self.range.end.saturating_sub(self.range.start)).unwrap_or(usize::MAX)
+        match self {
+            Self::Detached(text) => text.len(),
+            Self::Source { range, .. } => {
+                usize::try_from(range.end.saturating_sub(range.start)).unwrap_or(usize::MAX)
+            }
+        }
+    }
+
+    fn detach(&mut self) {
+        if let Ok(text) = self.as_str() {
+            *self = Self::Detached(Arc::from(text));
+        }
     }
 }
 
@@ -721,7 +742,7 @@ impl Sink for ContentSink<'_> {
         let mut layout = None;
         let mut cursor = OccurrenceCursor::default();
         let mut selected_lines = LineIntervals::default();
-        let mut pending = Vec::new();
+        let mut captured = false;
         let mode = self.mode;
         let matcher = self.control.matcher;
         let iter = matcher.try_find_iter(bytes, |found| {
@@ -776,12 +797,19 @@ impl Sink for ContentSink<'_> {
                 let start_line = first_line_number.saturating_add(start_index);
                 let end_line = first_line_number.saturating_add(end_index);
                 selected_lines.insert(start_line, end_line);
-                pending.push(PendingOccurrence {
+                // Enforce the capture limit while matching a dense line.
+                // Deferring this until the callback ends builds an unbounded
+                // second list of spans before the first budget check.
+                self.store_occurrence(PendingOccurrence {
                     match_range: absolute_range(absolute_start, found.start()..found.end())?,
                     start_line,
                     end_line,
                     line_spans: layout.line_spans(found, start_index, end_index),
                 });
+                if self.capture_overflow {
+                    return Err(GrepSinkError::CaptureOverflow);
+                }
+                captured = true;
             }
             Ok(match mode {
                 ContentMode::Line => selected,
@@ -793,22 +821,14 @@ impl Sink for ContentSink<'_> {
             Ok(Err(error)) => return Err(error),
             Ok(Ok(())) => {}
         }
-        if !pending.is_empty() {
-            for occurrence in pending {
-                self.store_occurrence(occurrence);
-                if self.capture_overflow {
-                    break;
-                }
-            }
-            if !self.capture_overflow {
-                self.capture_callback_lines(
-                    layout
-                        .as_ref()
-                        .expect("captured occurrences have one line layout"),
-                    &selected_lines,
-                    absolute_start,
-                )?;
-            }
+        if captured {
+            self.capture_callback_lines(
+                layout
+                    .as_ref()
+                    .expect("captured occurrences have one line layout"),
+                &selected_lines,
+                absolute_start,
+            )?;
         }
         if self.capture_overflow {
             return Err(GrepSinkError::CaptureOverflow);
@@ -932,9 +952,24 @@ impl<'a> PlanSink<'a> {
                 entries_seen: usize::from(sink.occurrence_total > 0),
             },
             PlanSinkKind::Content(sink) => {
-                let sink = *sink;
+                let mut sink = *sink;
                 let entries_seen = sink.entries_seen;
                 let result = (!sink.entries.is_empty()).then(|| {
+                    // A few short hits must not pin a multi-MiB snapshot until
+                    // the last file on the page is rendered. Keep dense or
+                    // disk-backed results lazy to avoid copying large ranges.
+                    if sink.backing.memory_bytes().is_some_and(|bytes| {
+                        bytes.len() >= 128 * 1024 && sink.stored_bytes <= bytes.len() / 8
+                    }) {
+                        for line in sink.lines.values_mut() {
+                            line.text.detach();
+                        }
+                        for occurrence in sink.occurrences.values_mut().flatten() {
+                            if let Some(text) = &mut occurrence.matched_text {
+                                text.detach();
+                            }
+                        }
+                    }
                     FileResult::with_content(
                         path,
                         ContentPayload {
@@ -1290,6 +1325,33 @@ mod tests {
         assert_eq!(count.result.unwrap().occurrence_count(), 65_536);
         assert_eq!(count_metrics.occurrences_examined, 65_536);
         assert_eq!(count_metrics.line_layout_builds, 0);
+    }
+
+    #[test]
+    fn sparse_content_detaches_both_context_and_matched_text() {
+        let input = format!("near\nhit here\n{}", "padding\n".repeat(32_768));
+        let mut spec = content_spec(false, true);
+        spec.before_context = 1;
+        let (output, _) = search(
+            "hit",
+            input.as_bytes(),
+            GrepSearchPlan::ContentOccurrence(spec),
+        );
+        let result = output.result.unwrap();
+        let content = result.content();
+        assert_eq!(content.lines[&2].as_str().unwrap(), "hit here");
+        assert!(
+            content
+                .lines
+                .values()
+                .all(|line| matches!(line.text, super::TextRange::Detached(_)))
+        );
+        let item = &content.occurrences[&2][0];
+        assert_eq!(item.matched_text().unwrap(), "hit");
+        assert!(matches!(
+            item.matched_text,
+            Some(super::TextRange::Detached(_))
+        ));
     }
 
     #[test]

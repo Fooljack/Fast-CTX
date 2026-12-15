@@ -297,6 +297,7 @@ pub(crate) fn run_bootstrap_entry() -> Result<(), String> {
 }
 
 struct HostState {
+    admission: Arc<tokio::sync::Semaphore>,
     runtime: OnceCell<Arc<SharedRuntime>>,
     control_paths: OnceCell<ControlPaths>,
     activity: Arc<activity::RuntimeActivity>,
@@ -305,10 +306,35 @@ struct HostState {
 impl HostState {
     fn new() -> Arc<Self> {
         Arc::new(Self {
+            admission: Arc::new(tokio::sync::Semaphore::new(4)),
             runtime: OnceCell::new(),
             control_paths: OnceCell::new(),
             activity: activity::RuntimeActivity::new(),
         })
+    }
+
+    // Configuration reads and the cross-process job generation lock can
+    // block. Neither may stall a live session on the single Tokio thread.
+    async fn prepare_server(
+        &self,
+        environment: SessionEnvironment,
+        options: ServerOptions,
+    ) -> Result<FastCtxServer, String> {
+        let permit = Arc::clone(&self.admission)
+            .acquire_owned()
+            .await
+            .map_err(|_| "Session admission has closed.".to_string())?;
+        let session =
+            tokio::task::spawn_blocking(move || SessionContext::from_environment(environment))
+                .await
+                .map_err(|error| format!("Cannot load session settings: {error}"))??;
+        let runtime = self.runtime_for(&session).await?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            FastCtxServer::with_session_and_runtime(options, session, runtime)
+        })
+        .await
+        .map_err(|error| format!("Cannot prepare the MCP session: {error}"))
     }
 
     async fn runtime_for(
@@ -521,15 +547,11 @@ async fn serve_connection(
             return;
         }
     };
-    let session = match SessionContext::from_environment(handshake.environment) {
-        Ok(session) => session,
-        Err(error) => {
-            let _ = protocol::write_handshake_error(&mut stream, error).await;
-            return;
-        }
-    };
-    let runtime = match state.runtime_for(&session).await {
-        Ok(runtime) => runtime,
+    let server = match state
+        .prepare_server(handshake.environment, handshake.options)
+        .await
+    {
+        Ok(server) => server,
         Err(error) => {
             let _ = protocol::write_handshake_error(&mut stream, error).await;
             return;
@@ -551,10 +573,7 @@ async fn serve_connection(
         }
         drop(request_sink);
     });
-    let service = match FastCtxServer::with_session_and_runtime(handshake.options, session, runtime)
-        .serve((requests, writer))
-        .await
-    {
+    let service = match server.serve((requests, writer)).await {
         Ok(service) => service,
         Err(error) => {
             eprintln!("fastctx control center: cannot start MCP connection: {error}");

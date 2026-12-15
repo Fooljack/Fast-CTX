@@ -2,7 +2,9 @@
 
 ## Windows x64 快速安装（Codex / CC Switch）
 
-此包包含 Windows 多会话断连修复。R2 安装器可识别 CC Switch 写回的单引号路径和显式 stdio 类型。
+Windows x64 0.3.2 保留多会话断连修复，兼容 CC Switch 写回的单引号路径和显式 stdio 类型。
+从旧版升级时请下载新版 ZIP，按下方步骤重新安装。安装后在 PowerShell 运行
+`& "$env:USERPROFILE\.fastctx\bin\fastctx.exe" --version`，应显示 `fastctx 0.3.2`。
 安装前请装好 Git for Windows，退出正在使用旧版 FastCtx 的客户端。
 将 ZIP 完整解压到一个空文件夹，在该文件夹打开 PowerShell，选择一条命令运行。
 
@@ -77,7 +79,7 @@ The bootstrap follows GitHub's latest stable Release download redirect (or an ex
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
-  -File $bootstrap -Tag windows-0.3.1-20261012.2
+  -File $bootstrap -Tag windows-0.3.2
 ```
 
 ## Prerequisites

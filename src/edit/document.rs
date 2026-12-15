@@ -121,8 +121,11 @@ impl TextDocument {
                 ));
             }
         };
-        let validated = match crate::encoding::validate_file_encoding(&target_path, encoding)
-            .map_err(|error| io_error_message(&target_path, &error))?
+        let validated = match crate::encoding::validate_source_encoding(
+            crate::encoding::ByteSource::Bytes(&raw),
+            encoding,
+        )
+        .map_err(|error| io_error_message(&target_path, &error))?
         {
             EncodingDecision::Text(validated) => validated,
             EncodingDecision::Binary => {
@@ -193,7 +196,11 @@ impl TextDocument {
     }
 
     /// Commits one frozen snapshot if and only if the target still equals B0.
-    pub(crate) fn commit(mut self, new_bytes: &[u8]) -> Result<(), String> {
+    pub(crate) fn commit(
+        mut self,
+        new_bytes: &[u8],
+        cancelled: &tokio_util::sync::CancellationToken,
+    ) -> Result<(), String> {
         #[cfg(test)]
         run_before_commit_hook(&self.target_path);
         drop(std::mem::take(&mut self.logical));
@@ -202,7 +209,24 @@ impl TextDocument {
         }
         reject_hard_link(&self.target_path)?;
         drop(std::mem::take(&mut self.raw));
+        if cancelled.is_cancelled() {
+            return Err("Replacement cancelled before committing this file.".to_string());
+        }
         transaction::atomic_replace(&self.target_path, new_bytes, self.unix_mode, false)
+    }
+
+    /// Untouched bytes in a mixed-EOL file can end with either line
+    /// terminator, regardless of the default chosen for inserted lines.
+    pub(crate) fn remove_final_newline(&self, bytes: &mut Vec<u8>) -> Result<(), String> {
+        for ending in ["\r\n", "\n"] {
+            if let Some(suffix) = self.validated.encode_fragment(ending)
+                && bytes.ends_with(&suffix)
+            {
+                bytes.truncate(bytes.len() - suffix.len());
+                return Ok(());
+            }
+        }
+        Err("Cannot preserve the source file's final newline state.".to_string())
     }
 
     pub(crate) fn encode_for_target(&self, logical_text: &str) -> Result<Vec<u8>, String> {

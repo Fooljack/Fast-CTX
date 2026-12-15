@@ -58,6 +58,15 @@ binary before copying it to the stable user path. The Windows Release archive
 contains the complete flat installer and an internal checksum manifest, so a
 source checkout or Rust toolchain is not required.
 
+## Windows 0.3.2
+
+The `windows-0.3.2` tag builds on the fork's Windows 0.3.1 R2 source.
+It includes changes beyond the original hardening patch. Rebuild from this
+tag and its Cargo.lock to reproduce the functionality. The Windows executable
+uses remapped local source, dependency and build paths. The three non-Windows
+release archives are unchanged from v0.3.1. See the
+[architecture review and measurements](docs/architecture-0.3.2.zh-CN.md).
+
 ## Windows 0.3.1 maintenance build
 
 The `windows-0.3.1-20261012.2` package uses the checked-in Windows executable

@@ -14,7 +14,7 @@ use crate::session::SessionContext;
 use crate::shell::FastShell;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerInfo};
+use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use std::sync::Arc;
@@ -22,6 +22,8 @@ use tokio::sync::Semaphore;
 
 const MAX_FILE_OPERATIONS: usize = 8;
 const MAX_SHELL_OPERATIONS: usize = 16;
+// Long waits must not consume the permits required to stop a job.
+const MAX_JOB_CONTROLS: usize = 2;
 const MAX_REPLACE_OPERATIONS: usize = 8;
 
 /// Optional tool groups published by the single `fastctx` server.
@@ -48,6 +50,7 @@ pub struct FastCtxServer {
     pub(crate) file_permits: Arc<Semaphore>,
     pub(crate) grep_glob_executor: Arc<GrepGlobExecutor>,
     pub(crate) shell_permits: Arc<Semaphore>,
+    pub(crate) job_control_permits: Arc<Semaphore>,
     pub(crate) replace_permits: Arc<Semaphore>,
     pub(crate) session: Arc<SessionContext>,
     pub(crate) activity: Arc<crate::runtime::activity::RuntimeActivity>,
@@ -59,6 +62,7 @@ pub struct SharedRuntime {
     file_permits: Arc<Semaphore>,
     grep_glob_executor: Arc<GrepGlobExecutor>,
     shell_permits: Arc<Semaphore>,
+    job_control_permits: Arc<Semaphore>,
     replace: ReplaceService,
     replace_permits: Arc<Semaphore>,
     activity: Arc<crate::runtime::activity::RuntimeActivity>,
@@ -81,6 +85,7 @@ impl SharedRuntime {
             file_permits: Arc::new(Semaphore::new(MAX_FILE_OPERATIONS)),
             grep_glob_executor,
             shell_permits: Arc::new(Semaphore::new(MAX_SHELL_OPERATIONS)),
+            job_control_permits: Arc::new(Semaphore::new(MAX_JOB_CONTROLS)),
             replace: ReplaceService::new(),
             replace_permits: Arc::new(Semaphore::new(MAX_REPLACE_OPERATIONS)),
             activity,
@@ -136,6 +141,7 @@ impl FastCtxServer {
             file_permits: Arc::clone(&runtime.file_permits),
             grep_glob_executor: Arc::clone(&runtime.grep_glob_executor),
             shell_permits: Arc::clone(&runtime.shell_permits),
+            job_control_permits: Arc::clone(&runtime.job_control_permits),
             replace_permits: Arc::clone(&runtime.replace_permits),
             activity: Arc::clone(&runtime.activity),
             session,
@@ -275,9 +281,9 @@ with the exact parameters a Partial note provides.",
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for FastCtxServer {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         self.activity.touch();
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(
                 env!("CARGO_PKG_NAME"),
                 env!("CARGO_PKG_VERSION"),
@@ -293,12 +299,24 @@ impl ServerHandler for FastCtxServer {
             })
     }
 
-    // The three `resources/*` methods stay on the rmcp defaults on purpose: both list methods
-    // answer with an empty list, and `resources/read` answers method-not-found. Overriding them
-    // to reject uniformly (added 0.2.2, reverted 2026-08-01) turned "this server has none" into a
-    // failure, and a failed call makes a model retry with a different `server` argument rather
-    // than switch tools — users reported chains of invented server names that the empty list
-    // never produced. Do not reintroduce an override without evidence from a released build.
+    // rmcp 3 rejects discovery when resources are not advertised. Preserve
+    // the empty discovery lists used by tool-only clients without enabling
+    // resource reads or advertising a second file access route.
+    async fn list_resources(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        Ok(Default::default())
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourceTemplatesResult, rmcp::ErrorData> {
+        Ok(Default::default())
+    }
 }
 
 #[cfg(test)]
@@ -345,6 +363,16 @@ mod tests {
         ));
         assert!(Arc::ptr_eq(&first.file_permits, &second.file_permits));
         assert!(Arc::ptr_eq(&first.shell_permits, &second.shell_permits));
+        assert!(Arc::ptr_eq(
+            &first.job_control_permits,
+            &second.job_control_permits
+        ));
+        let _all = first
+            .shell_permits
+            .try_acquire_many(super::MAX_SHELL_OPERATIONS as u32)
+            .unwrap();
+        assert!(second.shell_permits.try_acquire().is_err());
+        assert!(second.job_control_permits.try_acquire().is_ok());
         assert!(Arc::ptr_eq(&first.replace_permits, &second.replace_permits));
         assert!(first.replace.shares_locks_with(&second.replace));
         assert!(Arc::ptr_eq(&first.activity, &second.activity));

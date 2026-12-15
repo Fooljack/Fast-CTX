@@ -2,7 +2,9 @@
 
 use super::{BatchReadEntry, ReadRequest, image_file, pdf, text_file};
 use crate::binary::detect_binary_type;
-use crate::budget::{READ_TOKEN_BUDGET_ENV, TokenBudget, estimate_tokens, tool_token_budget};
+use crate::budget::{
+    ExactPrefixCounter, READ_TOKEN_BUDGET_ENV, TokenBudget, estimate_tokens, tool_token_budget,
+};
 use crate::encoding::canonical_encoding_label;
 use crate::model::ToolResponse;
 use crate::paths::{
@@ -102,7 +104,7 @@ fn pack_entries(entries: Vec<BatchReadEntry>, budget: TokenBudget) -> ToolRespon
         .map(ContinuationEntry::from_request)
         .map(Some)
         .collect::<Vec<_>>();
-    let mut segments = Vec::new();
+    let mut packed = PackedText::default();
 
     for (index, entry) in entries.iter().enumerate() {
         let prepared = prepare_entry(entry, budget.value);
@@ -111,18 +113,18 @@ fn pack_entries(entries: Vec<BatchReadEntry>, budget: TokenBudget) -> ToolRespon
                 let segment = format!("=== {} ===\n{message}", prepared.path);
                 let mut proposed = progress.clone();
                 proposed[index] = None;
-                if !candidate_fits(&segments, &segment, &proposed, total, budget.value) {
-                    if segments.is_empty() {
+                if !packed.fits(&segment, &proposed, total, budget.value) {
+                    if packed.body.is_empty() {
                         return budget_too_small(budget);
                     }
                     break;
                 }
-                segments.push(segment);
+                packed.push(&segment);
                 progress = proposed;
             }
             PreparedOutcome::Content(content) => {
                 let shown = largest_fitting_prefix(
-                    &segments,
+                    &mut packed,
                     &prepared.path,
                     entry,
                     &content,
@@ -132,7 +134,7 @@ fn pack_entries(entries: Vec<BatchReadEntry>, budget: TokenBudget) -> ToolRespon
                     budget.value,
                 );
                 if shown == 0 {
-                    if segments.is_empty() {
+                    if packed.body.is_empty() {
                         return budget_too_small(budget);
                     }
                     break;
@@ -140,7 +142,7 @@ fn pack_entries(entries: Vec<BatchReadEntry>, budget: TokenBudget) -> ToolRespon
                 let proposed = progress_after(entry, &content, shown);
                 let segment = content_segment(&prepared.path, &content, shown);
                 progress[index] = proposed;
-                segments.push(segment);
+                packed.push(&segment);
                 if shown < content.lines.len() || !content.slice_complete {
                     break;
                 }
@@ -148,7 +150,11 @@ fn pack_entries(entries: Vec<BatchReadEntry>, budget: TokenBudget) -> ToolRespon
         }
     }
 
-    ToolResponse::text(render_response(&segments, &progress, total))
+    packed.body.push_str(&batch_terminal(&progress, total));
+    if packed.body.len() > budget.value && estimate_tokens(&packed.body) > budget.value {
+        return budget_too_small(budget);
+    }
+    ToolResponse::text(packed.body)
 }
 
 fn prepare_entry(entry: &BatchReadEntry, collection_budget: usize) -> PreparedEntry {
@@ -240,7 +246,7 @@ fn prepare_entry(entry: &BatchReadEntry, collection_budget: usize) -> PreparedEn
 
 #[allow(clippy::too_many_arguments)]
 fn largest_fitting_prefix(
-    segments: &[String],
+    packed: &mut PackedText,
     path: &str,
     entry: &BatchReadEntry,
     content: &text_file::BatchTextContent,
@@ -250,11 +256,11 @@ fn largest_fitting_prefix(
     budget: usize,
 ) -> usize {
     let maximum = content.lines.len();
-    let fits = |shown: usize| {
+    let mut fits = |shown: usize| {
         let mut proposed = progress.to_vec();
         proposed[index] = progress_after(entry, content, shown);
         let segment = content_segment(path, content, shown);
-        candidate_fits(segments, &segment, &proposed, total, budget)
+        packed.fits(&segment, &proposed, total, budget)
     };
 
     // Probing the whole slice first is what makes the search sound: dropping the last line
@@ -314,37 +320,61 @@ fn content_segment(path: &str, content: &text_file::BatchTextContent, shown: usi
     } else {
         format!("=== {path} (lines {}-{last}) ===", content.first)
     };
-    let mut lines = Vec::with_capacity(shown + 2);
-    lines.push(header);
+    let mut segment = header;
     if let Some(note) = &content.transcoding_note {
-        lines.push(note.clone());
+        segment.push('\n');
+        segment.push_str(note);
     }
-    lines.extend(content.lines[..shown].iter().cloned());
-    lines.join("\n")
+    for line in &content.lines[..shown] {
+        segment.push('\n');
+        segment.push_str(line);
+    }
+    segment
 }
 
-fn candidate_fits(
-    segments: &[String],
-    candidate: &str,
-    progress: &[Option<ContinuationEntry>],
-    total: usize,
-    budget: usize,
-) -> bool {
-    let mut proposed = segments.to_vec();
-    proposed.push(candidate.to_string());
-    estimate_tokens(&render_response(&proposed, progress, total)) <= budget
+/// Accepted file segments never change. Count each accepted prefix once;
+/// only the proposed segment and its continuation vary between probes.
+#[derive(Default)]
+struct PackedText {
+    body: String,
+    counted: usize,
+    tokens: ExactPrefixCounter,
 }
 
-fn render_response(
-    segments: &[String],
-    progress: &[Option<ContinuationEntry>],
-    total: usize,
-) -> String {
-    let terminal = batch_terminal(progress, total);
-    if segments.is_empty() {
-        terminal
-    } else {
-        format!("{}\n\n{terminal}", segments.join("\n\n"))
+impl PackedText {
+    fn push(&mut self, segment: &str) {
+        self.body.push_str(segment);
+        self.body.push_str("\n\n");
+    }
+
+    fn fits(
+        &mut self,
+        candidate: &str,
+        progress: &[Option<ContinuationEntry>],
+        total: usize,
+        budget: usize,
+    ) -> bool {
+        let suffix = format!("{candidate}\n\n{}", batch_terminal(progress, total));
+        if self.body.len().saturating_add(suffix.len()) <= budget {
+            return true;
+        }
+        if self.counted < self.body.len() {
+            if self
+                .tokens
+                .append(&self.body[self.counted..], None)
+                .is_err()
+            {
+                self.counted = 0;
+                self.tokens = ExactPrefixCounter::default();
+                return estimate_tokens(&format!("{}{suffix}", self.body)) <= budget;
+            }
+            self.counted = self.body.len();
+        }
+        let checkpoint = self.tokens.checkpoint();
+        self.tokens
+            .count_with_suffix(&checkpoint, &suffix, None)
+            .unwrap_or_else(|_| estimate_tokens(&format!("{}{suffix}", self.body)))
+            <= budget
     }
 }
 

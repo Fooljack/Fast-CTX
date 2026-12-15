@@ -326,6 +326,15 @@ fn replace_errors_are_explicit_and_the_file_limit_reloads_within_one_session() {
     assert!(invalid_budget.close().success());
 
     let mut tiny_budget = edit_session(temp.path(), Some("1"));
+    let hit = temp.path().join("tiny-hit.txt");
+    std::fs::write(&hit, b"a").unwrap();
+    let rejected = tiny_budget.call(
+        "replace",
+        serde_json::json!({"path": normalized(&hit), "pattern":"a", "replacement":"aa"}),
+    );
+    assert_eq!(rejected["result"]["isError"], true);
+    assert_eq!(std::fs::read(&hit).unwrap(), b"a");
+    assert!(mcp_text(&rejected).contains("nothing written"));
     let response = tiny_budget.call(
         "replace",
         serde_json::json!({

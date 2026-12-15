@@ -8,7 +8,8 @@ use crate::server::FastCtxServer;
 use crate::server_support::{BudgetRetry, run_blocking};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
-use rmcp::{tool, tool_router};
+use rmcp::service::RequestContext;
+use rmcp::{RoleServer, tool, tool_router};
 use std::sync::Arc;
 
 #[tool_router(router = edit_tool_router, vis = "pub(crate)")]
@@ -23,8 +24,16 @@ impl FastCtxServer {
             open_world_hint = false
         )
     )]
-    async fn replace(&self, Parameters(request): Parameters<ReplaceRequest>) -> CallToolResult {
+    async fn replace(
+        &self,
+        Parameters(request): Parameters<ReplaceRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
         let _activity = self.activity.request();
+        // spawn_blocking outlives its awaiting future. A dropped request must
+        // also stop the worker before its next publication.
+        let cancelled = context.ct.child_token();
+        let _cancel_on_drop = cancelled.clone().drop_guard();
         let replace = self.replace.clone();
         let control_paths = self.session.control_paths.clone();
         let status_shell = self.shell.clone();
@@ -45,7 +54,7 @@ impl FastCtxServer {
                         ));
                     }
                 };
-                replace.replace_with_limit(request.clone(), max_file_size_mib)
+                replace.replace_cancellable(request.clone(), max_file_size_mib, &cancelled)
             },
         )
         .await
