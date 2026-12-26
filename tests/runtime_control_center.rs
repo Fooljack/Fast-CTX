@@ -1,10 +1,7 @@
 //! Control-center runtime contracts.
 //!
-//! The whole suite rests on the `FASTCTX_TEST_*` runtime hooks — the idle-timeout override, the
-//! build-id override that isolates endpoints, and the host start event log. All three are
-//! `debug_assertions`-only, so in a release build every test here would probe a control center it
-//! can neither isolate nor observe. The contracts are opt-level independent, so they are covered
-//! once, in debug, rather than by promoting the hooks to production environment switches.
+//! The build-id override, the host start event log and the Windows test-job opt-in require
+//! `debug_assertions`. A release build cannot isolate and observe these control centers.
 #![cfg(debug_assertions)]
 
 mod common;
@@ -71,6 +68,8 @@ fn restricted_windows_job_cleanup_does_not_disconnect_another_client() {
         Job(handle)
     };
     let mut command = server_command(&home, &workspace, &events);
+    // Exercise the same refusal to share as a release client inside a short-lived job.
+    command.env_remove("FASTCTX_TEST_ALLOW_JOB_HOST");
     command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     let start = Instant::now();
     let owner = McpSession::start_with_child_setup(command, |child| {
@@ -111,6 +110,7 @@ fn restricted_windows_job_cleanup_does_not_disconnect_another_client() {
         "a restricted owner must not publish a shared host"
     );
     let mut survivor = McpSession::start(server_command(&home, &workspace, &events));
+    assert_eq!(wait_for_host_starts(&events, 1, PROCESS_DEADLINE).len(), 1);
     drop(job);
     let response = survivor.call(
         "read",
@@ -924,6 +924,10 @@ fn runtime_command(home: &Path, cwd: &Path, event_log: &Path) -> Command {
         std::fs::create_dir_all(directory).unwrap();
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_fastctx"));
+    // All clients of this private endpoint belong to the same test runner. Some
+    // Windows runners forbid any child from leaving the runner's job.
+    #[cfg(windows)]
+    command.env("FASTCTX_TEST_ALLOW_JOB_HOST", "1");
     command
         .current_dir(cwd)
         .env_remove("FASTCTX_RUNTIME_DIAGNOSTICS")

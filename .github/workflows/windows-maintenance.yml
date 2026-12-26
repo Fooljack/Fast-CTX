@@ -86,7 +86,7 @@ jobs:
 
           **Windows x64 only.** Adds session recovery, long commands, diagnostics, Office extraction, bounded log sampling and resumable reads. Linux and macOS downloads are unchanged from v0.3.1.
 
-          Windows EXE SHA-256 `70f3c0342e9250a14acd0723c2c6ef54471e1e9c5bf1f3b2f188f5245ad548b2`. Use the attached SHA256SUMS for the ZIP.
+          Windows EXE SHA-256 `22d63cfc272c96384c036ac72c4ea455f8476b15f6375c5d00711f4e70213814`. Use the attached SHA256SUMS for the ZIP.
           EOF
           gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
             --title 'Fast-CTX Windows 0.3.4 R2 · 断线恢复、长命令与 Office 读取' --notes-file "$RUNNER_TEMP/notes.md"

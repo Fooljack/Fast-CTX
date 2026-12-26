@@ -333,12 +333,28 @@ pub(crate) fn run_bootstrap_entry() -> Result<(), String> {
         // If breakaway is denied, publishing a shared host inside the caller's Job makes
         // every attached client die when that one caller is cleaned up. Let the proxy
         // use its standalone server instead of silently weakening the lifetime guarantee.
-        windows_process::spawn_without_inherited_handles(
+        let result = windows_process::spawn_without_inherited_handles(
             &executable,
             host_cwd,
             detached | CREATE_BREAKAWAY_FROM_JOB,
-        )
-        .map_err(|error| format!("Cannot safely detach the FastCtx control center: {error}"))
+        );
+        // The isolated runtime tests can share the lifetime of their enclosing
+        // runner job when it disallows breakaway. Never retry in release builds
+        // or for the test that exercises a short-lived, restricted client.
+        #[cfg(debug_assertions)]
+        let result = result.or_else(|error| {
+            if error.raw_os_error() == Some(5)
+                && environment.var("FASTCTX_TEST_ALLOW_JOB_HOST").as_deref() == Ok("1")
+                && environment
+                    .var_os("FASTCTX_TEST_RUNTIME_EVENT_LOG")
+                    .is_some()
+            {
+                windows_process::spawn_without_inherited_handles(&executable, host_cwd, detached)
+            } else {
+                Err(error)
+            }
+        });
+        result.map_err(|error| format!("Cannot safely detach the FastCtx control center: {error}"))
     }
     #[cfg(not(windows))]
     command

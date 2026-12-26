@@ -421,11 +421,14 @@ fn foreground_timeout_kills_descendants_and_keeps_captured_output() {
     // in. The descendant writes `spawned.txt` immediately, so a shell too slow to
     // fork it cannot pass the tree-kill assertion vacuously. Every gap here is one
     // second wide; do not shrink them back. (2026-07-25)
+    // On macOS Bash can report "Killed: 9" if it reaps a killed sleep before being
+    // killed itself. Replace the foreground shell and keep the marker helper's
+    // diagnostics separate from the exact output being measured.
     let response = session.call(
         "run",
         serde_json::json!({
             "command": format!(
-                "(printf spawned > {}; sleep 3; printf orphan > {}) & printf started; sleep 10",
+                "(printf spawned > {}; sleep 3; printf orphan > {}) 2>/dev/null & printf started; exec sleep 10",
                 bash_quote(&spawned),
                 bash_quote(&marker)
             ),
