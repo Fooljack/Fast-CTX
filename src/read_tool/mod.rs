@@ -3,6 +3,8 @@
 mod batch;
 mod hex_file;
 mod image_file;
+#[cfg(feature = "office")]
+mod office;
 #[cfg(feature = "pdf")]
 mod pdf;
 #[cfg(not(feature = "pdf"))]
@@ -58,17 +60,20 @@ enum ViewMode {
 pub struct ReadRequest {
     /// The absolute path to the file to read. Both / and \ are accepted. Mutually exclusive with files.
     pub file_path: Option<String>,
-    /// Batch form: an array of {"path", "offset"?, "limit"?, "encoding"?} objects for
+    /// Batch form: an array of {"path", "offset"?, "character"?, "limit"?, "encoding"?} objects for
     /// reading 1-32 text files in one call. Each entry behaves like a single-file text read;
     /// results are packed in request order. A path may appear more than once to read independent
-    /// line ranges. Mutually exclusive with file_path and with the top-level
-    /// offset/limit/encoding/pages/pdf_mode/view parameters.
+    /// line ranges. The top-level limit sets a default for entries that omit it.
+    /// Mutually exclusive with file_path and top-level offset/character/encoding/pages/pdf_mode/view.
     #[schemars(length(min = 1, max = 32))]
     pub files: Option<Vec<BatchReadEntry>>,
     /// The 1-based line number to start reading from. Use for paging through large files.
     #[schemars(range(min = 1))]
     pub offset: Option<usize>,
-    /// The number of lines to read. Omit to read as much as the output budget holds.
+    /// Text only. The 1-based Unicode scalar position on the first requested line, for resuming a long line.
+    #[schemars(range(min = 1))]
+    pub character: Option<usize>,
+    /// Maximum lines to read. In a batch, defaults each entry's limit unless overridden.
     #[schemars(range(min = 1))]
     pub limit: Option<usize>,
     /// Page range for PDF files, e.g. "1-5", "3", "10-20". Max 20 pages per call. Required in text mode for PDFs with more than 10 pages.
@@ -93,7 +98,10 @@ pub struct BatchReadEntry {
     /// The 1-based line number to start reading from.
     #[schemars(range(min = 1))]
     pub offset: Option<usize>,
-    /// Maximum lines to read from this file in this call. Omit to let the shared budget decide.
+    /// The 1-based Unicode scalar position on the first requested line, for resuming a long line.
+    #[schemars(range(min = 1))]
+    pub character: Option<usize>,
+    /// Maximum lines to read from this file. Omit to inherit the top-level limit, if any.
     #[schemars(range(min = 1))]
     pub limit: Option<usize>,
     /// Known source encoding for this file, using the same labels as single-file read.
@@ -152,6 +160,7 @@ pub fn read_file(request: ReadRequest) -> ToolResponse {
             ("pdf_mode", request.pdf_mode.is_some()),
             ("pages", request.pages.is_some()),
             ("encoding", request.encoding.is_some()),
+            ("character", request.character.is_some()),
         ] {
             if present {
                 return ToolResponse::error(format!(
@@ -167,6 +176,9 @@ pub fn read_file(request: ReadRequest) -> ToolResponse {
     }
 
     if pdf::is_pdf(&path, &prefix) {
+        if request.character.is_some() {
+            return ToolResponse::error("The character parameter only applies to text files.");
+        }
         if request.encoding.is_some() {
             return ToolResponse::error("The encoding parameter only applies to text files.");
         }
@@ -191,6 +203,9 @@ pub fn read_file(request: ReadRequest) -> ToolResponse {
         return ToolResponse::error("The pdf_mode parameter only applies to PDF files.");
     }
     if image_file::detect_image_mime(&path, &prefix).is_some() {
+        if request.character.is_some() {
+            return ToolResponse::error("The character parameter only applies to text files.");
+        }
         if request.encoding.is_some() {
             return ToolResponse::error("The encoding parameter only applies to text files.");
         }
@@ -203,8 +218,7 @@ pub fn read_file(request: ReadRequest) -> ToolResponse {
     text_file::read_text_file(
         &path,
         &path_display,
-        request.offset,
-        request.limit,
+        text_file::TextWindow::new(request.offset, request.limit, request.character),
         request.encoding.as_deref(),
         detect_binary_type(&prefix),
         budget,
@@ -219,10 +233,6 @@ fn parse_view(value: Option<&str>) -> Result<ViewMode, String> {
             "Invalid view value \"{value}\". Use \"auto\" or \"hex\"."
         )),
     }
-}
-
-fn binary_error(path_display: &str, binary_type: Option<&str>) -> ToolResponse {
-    ToolResponse::error(binary_error_message(path_display, binary_type))
 }
 
 fn binary_error_message(path_display: &str, binary_type: Option<&str>) -> String {

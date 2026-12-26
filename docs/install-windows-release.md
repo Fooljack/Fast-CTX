@@ -2,9 +2,11 @@
 
 ## Windows x64 快速安装（Codex / CC Switch）
 
-Windows x64 0.3.3 保留多会话断连修复，兼容 CC Switch 写回的单引号路径和显式 stdio 类型。
+Windows x64 0.3.4 沿用 `serve --enable-shell` 和原有九个工具名。已有 CC Switch 条目若使用下方的固定路径和相同配置，更新 EXE 即可。请勿重复注册。
+使用 `fastctx diagnostics` 可以查看当前启动环境下每项工具的有效预算。要复现客户端配置，请使用同一组环境变量。运行时诊断可临时设置 `FASTCTX_RUNTIME_DIAGNOSTICS=1`，结果只写入标准错误流。
+多客户端可以在单独的终端运行 `fastctx shared-host`，保留该窗口，客户端仍用原来的启动参数。默认无需常驻服务。详见[使用说明](https://github.com/Fooljack/Fast-CTX/blob/windows-0.3.4/docs/architecture-0.3.4.zh-CN.md)。
 从旧版升级时请下载新版 ZIP，按下方步骤重新安装。安装后在 PowerShell 运行
-`& "$env:USERPROFILE\.fastctx\bin\fastctx.exe" --version`，应显示 `fastctx 0.3.3`。
+`& "$env:USERPROFILE\.fastctx\bin\fastctx.exe" --version`，应显示 `fastctx 0.3.4`。
 安装前请装好 Git for Windows，退出正在使用旧版 FastCtx 的客户端。
 将 ZIP 完整解压到一个空文件夹，在该文件夹打开 PowerShell，选择一条命令运行。
 
@@ -79,7 +81,7 @@ The bootstrap follows GitHub's latest stable Release download redirect (or an ex
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
-  -File $bootstrap -Tag windows-0.3.3
+  -File $bootstrap -Tag windows-0.3.4
 ```
 
 ## Prerequisites

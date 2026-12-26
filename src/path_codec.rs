@@ -421,11 +421,8 @@ fn decode_windows_component(_payload: &str, source: &str) -> Result<OsString, Pa
 #[cfg(windows)]
 fn decode_windows_component(payload: &str, source: &str) -> Result<OsString, PathCodecError> {
     use std::os::windows::ffi::OsStringExt;
-    let units = payload
-        .as_bytes()
-        .chunks_exact(4)
-        .map(decode_hex_u16)
-        .collect::<Vec<_>>();
+    let (words, _) = payload.as_bytes().as_chunks::<4>();
+    let units = words.iter().map(decode_hex_u16).collect::<Vec<_>>();
     if windows_token(units.iter().copied()) != source {
         return Err(PathCodecError::new(source));
     }
@@ -518,9 +515,9 @@ fn append_lower_hex(output: &mut String, bytes: &[u8]) {
 }
 
 fn decode_byte_pairs(payload: &str) -> Vec<u8> {
-    payload
-        .as_bytes()
-        .chunks_exact(2)
+    let (pairs, _) = payload.as_bytes().as_chunks::<2>();
+    pairs
+        .iter()
         .map(|pair| (decode_hex_nibble(pair[0]) << 4) | decode_hex_nibble(pair[1]))
         .collect()
 }
@@ -534,7 +531,7 @@ fn decode_hex_nibble(byte: u8) -> u8 {
 }
 
 #[cfg(windows)]
-fn decode_hex_u16(bytes: &[u8]) -> u16 {
+fn decode_hex_u16(bytes: &[u8; 4]) -> u16 {
     bytes.iter().fold(0_u16, |value, byte| {
         (value << 4) | u16::from(decode_hex_nibble(*byte))
     })

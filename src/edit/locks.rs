@@ -47,17 +47,8 @@ pub(crate) struct FilePathLock {
 
 #[cfg(test)]
 pub(crate) fn is_lock_contended(error: &std::io::Error) -> bool {
-    if error.kind() == std::io::ErrorKind::WouldBlock {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        error.raw_os_error() == Some(33)
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    error.kind() == std::io::ErrorKind::WouldBlock
+        || (cfg!(windows) && error.raw_os_error() == Some(33))
 }
 
 impl FilePathLock {

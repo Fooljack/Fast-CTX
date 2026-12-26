@@ -58,6 +58,18 @@ binary before copying it to the stable user path. The Windows Release archive
 contains the complete flat installer and an internal checksum manifest, so a
 source checkout or Rust toolchain is not required.
 
+## Windows 0.3.4
+
+The baseline remains v0.2.4. This version adapts the proxy, connection journal,
+host tracking, request framing, Bash script transport, glob filters, metadata and
+schema normalization from [yc-duan/fastctx v0.2.6](https://github.com/yc-duan/fastctx/tree/22b40ea324a186a921dfe38c205e3ffacdf6546d)
+under Apache-2.0. It retains the Windows job boundary, rmcp 3.14.0, the nine
+original MCP names, per-response budgets and project ignore rules. The Office
+reader uses quick-xml 0.37.5 under MIT. ZIP handling uses zip 9.7.3 with the
+existing flate2 backend to retain Rust 1.88 support. The lockfile refreshes
+chrono, rustls, rustls-webpki, serde_json, Tokio, url and webpki-roots.
+See the [Windows notes](docs/architecture-0.3.4.zh-CN.md).
+
 ## Windows 0.3.3
 
 The `windows-0.3.3` tag retains the 0.3.2 runtime changes. It updates

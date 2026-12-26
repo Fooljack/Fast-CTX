@@ -6,7 +6,8 @@ use fastctx::grep_tool::{GrepRequest, OutputMode};
 
 fn glob_request(root: &std::path::Path, pattern: &str) -> GlobRequest {
     GlobRequest {
-        pattern: pattern.to_string(),
+        pattern: fastctx::glob_tool::GlobPatterns::One(pattern.to_string()),
+        output_mode: None,
         path: Some(normalized(root)),
         filter_mode: Some(FilterMode::All),
         sort: None,

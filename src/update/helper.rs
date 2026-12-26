@@ -809,7 +809,10 @@ fn extract_zip_binary(bytes: &[u8]) -> Result<ExtractedBinary, String> {
         let mut entry = archive
             .by_index(index)
             .map_err(|error| format!("release zip entry {index} is invalid: {error}"))?;
-        let name = validate_flat_archive_name(entry.name())?.to_string();
+        let entry_name = entry
+            .name()
+            .map_err(|error| format!("release zip entry {index} has an invalid name: {error}"))?;
+        let name = validate_flat_archive_name(&entry_name)?.to_owned();
         if !names.insert(name.clone()) {
             return Err(format!("release zip contains duplicate entry {name}"));
         }

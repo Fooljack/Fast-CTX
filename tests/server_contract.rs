@@ -69,7 +69,9 @@ fn default_tool_definitions_publish_replace_with_explicit_permissions() {
             "lines, as much of the file as the output budget holds. For several text\n",
             "files in one call, pass files=[{\"path\": ...}, ...] instead of file_path:\n",
             "one token budget, per-file problems reported inline without failing the\n",
-            "batch, and a Partial note returns the exact files array for the next call.\n",
+            "batch. Top-level limit defaults each entry's line count. For very long\n",
+            "lines, resume with the 1-based Unicode character and line offset supplied\n",
+            "in the Partial note. With Office enabled, read DOCX, XLSX and PPTX as text.\n",
             "Images (PNG/JPG/GIF/WebP/BMP) are shown to you visually. PDFs return the\n",
             "selected pages' text layer or those pages rendered as images; image mode\n",
             "defaults to 4 pages. view=\"hex\" dumps any file's raw bytes. PDFs, images,\n",
@@ -87,22 +89,13 @@ fn default_tool_definitions_publish_replace_with_explicit_permissions() {
     );
     assert_eq!(read.input_schema["properties"]["files"]["minItems"], 1);
     assert_eq!(read.input_schema["properties"]["files"]["maxItems"], 32);
-    assert_eq!(
-        read.input_schema["properties"]["files"]["items"]["$ref"],
-        "#/$defs/BatchReadEntry"
-    );
-    assert_eq!(
-        read.input_schema["$defs"]["BatchReadEntry"]["required"],
-        serde_json::json!(["path"])
-    );
-    assert_eq!(
-        read.input_schema["$defs"]["BatchReadEntry"]["properties"]["offset"]["minimum"],
-        1
-    );
-    assert_eq!(
-        read.input_schema["$defs"]["BatchReadEntry"]["properties"]["limit"]["minimum"],
-        1
-    );
+    let item = &read.input_schema["properties"]["files"]["items"];
+    assert_eq!(item["type"], "object");
+    assert_eq!(item["required"], serde_json::json!(["path"]));
+    for field in ["offset", "limit", "character"] {
+        assert_eq!(item["properties"][field]["minimum"], 1);
+        assert_eq!(read.input_schema["properties"][field]["minimum"], 1);
+    }
     assert_eq!(read.input_schema["properties"]["offset"]["minimum"], 1);
     assert_eq!(read.input_schema["properties"]["limit"]["minimum"], 1);
     let pdf_mode_schema = read.input_schema["properties"]["pdf_mode"].to_string();
@@ -157,7 +150,7 @@ fn default_tool_definitions_publish_replace_with_explicit_permissions() {
     assert_eq!(
         glob.description.as_deref(),
         Some(concat!(
-            "Find files by glob pattern, e.g. \"**/*.rs\" or \"src/**/*.ts\". Returns absolute\n",
+            "Find files by glob, e.g. [\"**/*.rs\", \"!tests/**\"]. Exclusions win. Set output_mode=\"details\" for JSON lines with path, bytes and UTC modified time. Returns absolute\n",
             "paths sorted by path (or newest first with sort=\"modified\"), 100 per page by\n",
             "default. filter_mode defaults to \"project\" (respects .gitignore, skips .git);\n",
             "\"all\" lists everything. Omit `path` entirely for the session working directory\n",
@@ -173,7 +166,11 @@ fn default_tool_definitions_publish_replace_with_explicit_permissions() {
         glob.input_schema["required"],
         serde_json::json!(["pattern"])
     );
-    for property in ["filter_mode", "sort", "offset", "limit"] {
+    assert_eq!(
+        glob.input_schema["properties"]["pattern"]["items"]["type"],
+        "string"
+    );
+    for property in ["filter_mode", "sort", "offset", "limit", "output_mode"] {
         assert!(glob.input_schema["properties"].get(property).is_some());
     }
     assert_eq!(glob.input_schema["properties"]["limit"]["minimum"], 1);
@@ -185,6 +182,37 @@ fn default_tool_definitions_publish_replace_with_explicit_permissions() {
         .join(" ");
     for keyword in ["file", "read", "grep", "search", "glob", "replace"] {
         assert!(descriptions.to_ascii_lowercase().contains(keyword));
+    }
+}
+
+#[test]
+fn published_input_schemas_use_portable_types_and_inline_fields() {
+    fn check(node: &serde_json::Value) {
+        assert!(node["type"].is_string(), "{node}");
+        for key in [
+            "$ref",
+            "$defs",
+            "$schema",
+            "additionalProperties",
+            "anyOf",
+            "oneOf",
+            "allOf",
+            "const",
+            "format",
+        ] {
+            assert!(node.get(key).is_none(), "unexpected {key}: {node}");
+        }
+        if let Some(fields) = node["properties"].as_object() {
+            for child in fields.values() {
+                check(child);
+            }
+        }
+        if let Some(items) = node.get("items") {
+            check(items);
+        }
+    }
+    for tool in FastCtxServer::with_options(ServerOptions::all()).tool_definitions() {
+        check(&serde_json::Value::Object((*tool.input_schema).clone()));
     }
 }
 
@@ -404,17 +432,8 @@ fn shell_and_replace_tool_descriptions_and_schemas_match_the_frozen_contract() {
             .is_none_or(|required| required.as_array().is_some_and(Vec::is_empty))
     );
     assert_eq!(
-        list.input_schema["properties"]["status"]["$ref"],
-        "#/$defs/JobListStatus"
-    );
-    assert_eq!(
-        list.input_schema["$defs"]["JobListStatus"]["oneOf"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|option| option["const"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["running", "finished", "all"]
+        list.input_schema["properties"]["status"]["enum"],
+        serde_json::json!(["running", "finished", "all"])
     );
     assert_eq!(list.input_schema["properties"]["limit"]["minimum"], 1);
     assert_eq!(list.input_schema["properties"]["limit"]["maximum"], 100);

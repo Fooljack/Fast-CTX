@@ -13,6 +13,7 @@ fn request(path: &std::path::Path, pages: Option<&str>, mode: Option<&str>) -> R
     ReadRequest {
         file_path: Some(normalized(path)),
         files: None,
+        character: None,
         offset: None,
         limit: None,
         pages: pages.map(str::to_string),

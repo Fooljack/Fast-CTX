@@ -123,9 +123,11 @@ fn native_string(bytes: Vec<u8>) -> Result<OsString, String> {
     if !bytes.len().is_multiple_of(2) {
         return Err("invalid odd-length native Windows environment value".to_string());
     }
-    let units = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+    let (pairs, _) = bytes.as_chunks::<2>();
+    let units = pairs
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
         .collect::<Vec<_>>();
     Ok(OsString::from_wide(&units))
 }
@@ -313,6 +315,54 @@ impl SessionContext {
                 effective_output,
             })
         })
+    }
+
+    /// Report only allowlisted scalar fields, never provider names, URLs or raw environment values.
+    pub(crate) fn diagnostics(&self) -> Result<serde_json::Value, String> {
+        let guarded = self.effective_output.mode == EffectiveOutputMode::Guarded;
+        let mut budgets = serde_json::Map::new();
+        for (name, key) in [
+            ("global", GLOBAL_TOKEN_BUDGET_ENV),
+            ("read", READ_TOKEN_BUDGET_ENV),
+            ("grep", GREP_TOKEN_BUDGET_ENV),
+            ("glob", GLOB_TOKEN_BUDGET_ENV),
+            ("replace", GLOBAL_TOKEN_BUDGET_ENV),
+            ("run", RUN_TOKEN_BUDGET_ENV),
+            ("run_background", GLOBAL_TOKEN_BUDGET_ENV),
+            ("job_output", JOB_OUTPUT_TOKEN_BUDGET_ENV),
+            ("job_kill", GLOBAL_TOKEN_BUDGET_ENV),
+            ("job_list", GLOBAL_TOKEN_BUDGET_ENV),
+        ] {
+            let budget = self
+                .activate(|| crate::budget::tool_token_budget(key))
+                .map_err(|_| {
+                    format!("Invalid budget for {name}. Check {key} and {GLOBAL_TOKEN_BUDGET_ENV}.")
+                })?;
+            let source = if guarded {
+                "output_guard"
+            } else if self.environment.var_os(budget.variable).is_some() {
+                budget.variable
+            } else {
+                "default"
+            };
+            let configured = self
+                .environment
+                .var(key)
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok());
+            budgets.insert(
+                name.to_string(),
+                serde_json::json!({
+                    "effective":budget.value, "source":source, "configured_env":configured
+                }),
+            );
+        }
+        Ok(serde_json::json!({
+            "version":env!("CARGO_PKG_VERSION"),"pdf":cfg!(feature="pdf"),"office":cfg!(feature="office"),
+            "compaction":format!("{:?}",self.provider.support),
+            "guard_enabled":self.settings.output_guard.enabled, "guard_active":guarded,
+            "scope":"per_response", "budgets":budgets
+        }))
     }
 
     /// Runs synchronous FastCtx work with this connection's cwd and effective response budgets.

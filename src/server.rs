@@ -130,6 +130,12 @@ impl FastCtxServer {
                 tool_router.remove_route(entry.name);
             }
         }
+        // Normalize the router once so wire discovery and contract hashes agree.
+        for route in tool_router.map.values_mut() {
+            route.attr.input_schema = Arc::new(crate::tool_schema::normalize_published_schema(
+                &route.attr.input_schema,
+            ));
+        }
         let definitions = tool_router.list_all();
         ToolManifest::validate(&definitions, options.enable_shell)
             .expect("the compiled tool router must match ToolManifest");
@@ -180,7 +186,9 @@ filesystem. Paths must be absolute. Text returns 1-based `N<tab>content`
 lines, as much of the file as the output budget holds. For several text
 files in one call, pass files=[{\"path\": ...}, ...] instead of file_path:
 one token budget, per-file problems reported inline without failing the
-batch, and a Partial note returns the exact files array for the next call.
+batch. Top-level limit defaults each entry's line count. For very long
+lines, resume with the 1-based Unicode character and line offset supplied
+in the Partial note. With Office enabled, read DOCX, XLSX and PPTX as text.
 Images (PNG/JPG/GIF/WebP/BMP) are shown to you visually. PDFs return the
 selected pages' text layer or those pages rendered as images; image mode
 defaults to 4 pages. view=\"hex\" dumps any file's raw bytes. PDFs, images,
@@ -246,7 +254,7 @@ with the exact parameters a Partial note provides.",
 
     #[tool(
         name = "glob",
-        description = "Find files by glob pattern, e.g. \"**/*.rs\" or \"src/**/*.ts\". Returns absolute\npaths sorted by path (or newest first with sort=\"modified\"), 100 per page by\ndefault. filter_mode defaults to \"project\" (respects .gitignore, skips .git);\n\"all\" lists everything. Omit `path` entirely for the session working directory\n— never pass \"null\" or \"undefined\". A path component of the form ~fastctx~b...~\n(reversible bytes/UTF-8) or ~fastctx~w...~ (Windows UTF-16) is a filename\nescape; copy that whole component verbatim in later calls and do not decode or\nrewrite it. The last line of every successful result states Complete or Partial\n— continue only with the exact offset a Partial note provides; errors are\nself-contained.",
+        description = "Find files by glob, e.g. [\"**/*.rs\", \"!tests/**\"]. Exclusions win. Set output_mode=\"details\" for JSON lines with path, bytes and UTC modified time. Returns absolute\npaths sorted by path (or newest first with sort=\"modified\"), 100 per page by\ndefault. filter_mode defaults to \"project\" (respects .gitignore, skips .git);\n\"all\" lists everything. Omit `path` entirely for the session working directory\n— never pass \"null\" or \"undefined\". A path component of the form ~fastctx~b...~\n(reversible bytes/UTF-8) or ~fastctx~w...~ (Windows UTF-16) is a filename\nescape; copy that whole component verbatim in later calls and do not decode or\nrewrite it. The last line of every successful result states Complete or Partial\n— continue only with the exact offset a Partial note provides; errors are\nself-contained.",
         annotations(
             title = "Match file paths",
             read_only_hint = true,

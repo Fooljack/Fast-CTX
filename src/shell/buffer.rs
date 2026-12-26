@@ -29,7 +29,10 @@ impl BufferedLine {
 /// An eight-megabyte ring that evicts only complete lines and never controls process life.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct LineRing {
+    // Reserve the first eighth for a stable prefix. The rest rolls over in FIFO order.
+    head: Vec<BufferedLine>,
     lines: VecDeque<BufferedLine>,
+    dropped_bytes: u64,
     storage_bytes: usize,
     limit_bytes: usize,
     next_seq: u64,
@@ -44,7 +47,9 @@ impl LineRing {
 
     pub(crate) fn with_limit(limit_bytes: usize) -> Self {
         Self {
+            head: Vec::new(),
             lines: VecDeque::new(),
+            dropped_bytes: 0,
             storage_bytes: 0,
             limit_bytes,
             next_seq: 1,
@@ -67,18 +72,27 @@ impl LineRing {
             raw_truncated: line.raw_truncated,
         };
         let required = buffered.storage_bytes();
+        if seq == self.head.len() as u64 + 1
+            && self.storage_bytes.saturating_add(required) <= self.limit_bytes / 8
+        {
+            self.storage_bytes += required;
+            self.head.push(buffered);
+            return seq;
+        }
 
         while self.storage_bytes.saturating_add(required) > self.limit_bytes {
             let Some(removed) = self.lines.pop_front() else {
                 break;
             };
+            self.dropped_bytes = self.dropped_bytes.saturating_add(removed.total_bytes);
             self.storage_bytes = self.storage_bytes.saturating_sub(removed.storage_bytes());
             self.had_drop = true;
         }
 
         // A raw line prefix is bounded, but a deliberately tiny test ring can still
         // be smaller than one record. Treat it as lost rather than violating the limit.
-        if required > self.limit_bytes {
+        if self.storage_bytes.saturating_add(required) > self.limit_bytes {
+            self.dropped_bytes = self.dropped_bytes.saturating_add(buffered.total_bytes);
             self.had_drop = true;
             return seq;
         }
@@ -93,7 +107,8 @@ impl LineRing {
     }
 
     pub(crate) fn dropped_lines(&self) -> u64 {
-        self.total_lines().saturating_sub(self.lines.len() as u64)
+        self.total_lines()
+            .saturating_sub((self.head.len() + self.lines.len()) as u64)
     }
 
     #[cfg(test)]
@@ -101,8 +116,39 @@ impl LineRing {
         self.had_truncation
     }
 
-    pub(crate) fn all(&self) -> Vec<BufferedLine> {
-        self.lines.iter().cloned().collect()
+    /// Borrow contiguous ends only. No middle lines are cloned or decoded after overflow.
+    pub(crate) fn sample(&self, budget: usize) -> (Vec<&BufferedLine>, usize) {
+        if !self.had_drop {
+            return (
+                self.head.iter().chain(self.lines.iter()).collect(),
+                self.head.len(),
+            );
+        }
+        let bytes = budget.saturating_mul(32).saturating_add(64 * 1024);
+        let mut prefix = Vec::new();
+        let mut size = 0usize;
+        for line in &self.head {
+            prefix.push(line);
+            size = size.saturating_add(line.storage_bytes());
+            if size >= bytes {
+                break;
+            }
+        }
+        let split = prefix.len();
+        size = 0;
+        for line in self.lines.iter().rev() {
+            prefix.push(line);
+            size = size.saturating_add(line.storage_bytes());
+            if size >= bytes {
+                break;
+            }
+        }
+        prefix[split..].reverse();
+        (prefix, split)
+    }
+
+    pub(crate) fn dropped_bytes(&self) -> u64 {
+        self.dropped_bytes
     }
 }
 
@@ -136,8 +182,10 @@ mod tests {
         assert_eq!(ring.push(line("six", false)), 3);
 
         assert_eq!(
-            ring.all()
+            ring.sample(100)
+                .0
                 .into_iter()
+                .cloned()
                 .map(|line| (line.seq, String::from_utf8(line.bytes).unwrap()))
                 .collect::<Vec<_>>(),
             [(2, "two".to_string()), (3, "six".to_string())]
@@ -145,6 +193,23 @@ mod tests {
         assert_eq!(ring.total_lines(), 3);
         assert_eq!(ring.dropped_lines(), 1);
         assert!(ring.had_drop);
+    }
+
+    #[test]
+    fn bounded_sample_keeps_both_ends_and_counts_evicted_content() {
+        let bytes = std::mem::size_of::<super::BufferedLine>() + 4;
+        let mut ring = LineRing::with_limit(bytes * 16);
+        for _ in 0..100 {
+            ring.push(line("abc", false));
+        }
+        let (sample, split) = ring.sample(100);
+        assert_eq!(split, 2);
+        assert_eq!(sample[0].seq, 1);
+        assert_eq!(sample[1].seq, 2);
+        assert_eq!(sample[2].seq, 87);
+        assert_eq!(sample.last().unwrap().seq, 100);
+        assert_eq!(ring.dropped_bytes(), 84 * 3);
+        assert!(ring.storage_bytes <= ring.limit_bytes);
     }
 
     #[test]

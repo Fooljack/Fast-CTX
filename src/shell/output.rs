@@ -6,7 +6,7 @@ use crate::budget::{
 };
 use crate::model::ToolResponse;
 use crate::shell::apply_patch_hint;
-use crate::shell::buffer::{BufferedLine, LineRing};
+use crate::shell::buffer::LineRing;
 use crate::shell::encoding::{EncodedLine, OutputEncoding, decode_run, run_garble_note};
 use crate::shell::normalize::StreamNormalizer;
 use std::io::Read;
@@ -20,10 +20,6 @@ pub(crate) struct CapturedOutput {
 impl CapturedOutput {
     pub(crate) fn total_lines(&self) -> u64 {
         self.ring.total_lines()
-    }
-
-    pub(crate) fn retained_lines(&self) -> Vec<BufferedLine> {
-        self.ring.all()
     }
 
     pub(crate) fn dropped_lines(&self) -> u64 {
@@ -73,7 +69,7 @@ pub(crate) fn capture_foreground(mut reader: impl Read) -> std::io::Result<Captu
 /// Rejects an unusably small run budget before a command can cause side effects.
 pub(crate) fn validate_run_budget(timeout_ms: u64) -> Result<TokenBudget, String> {
     let maximum = u64::MAX;
-    let drop_note = dropped_note(maximum).expect("a positive count always creates a note");
+    let drop_note = dropped_note(maximum, maximum).expect("a positive count always creates a note");
     let ring_loss_terminal = window_terminal(i32::MIN, None, 0, 0, maximum);
     let ring_loss = compose_response(
         Some(&drop_note),
@@ -170,7 +166,7 @@ fn format_foreground_with_budget(
     encoding: Option<OutputEncoding>,
     budget: TokenBudget,
 ) -> ToolResponse {
-    let retained = output.retained_lines();
+    let (retained, split) = output.ring.sample(budget.value);
     let encoded = retained
         .iter()
         .map(|line| EncodedLine {
@@ -206,6 +202,8 @@ fn format_foreground_with_budget(
         trailing_notes: trailing.as_deref(),
         total,
         dropped,
+        dropped_bytes: output.ring.dropped_bytes(),
+        split,
         exit_code,
         timeout_ms,
     };
@@ -265,6 +263,8 @@ struct ForegroundWindow<'a> {
     trailing_notes: Option<&'a str>,
     total: u64,
     dropped: u64,
+    dropped_bytes: u64,
+    split: usize,
     exit_code: i32,
     timeout_ms: Option<u64>,
 }
@@ -283,8 +283,17 @@ fn largest_head_tail_that_fits(window: &ForegroundWindow<'_>, budget: usize) -> 
     }
 
     let head_target = budget.saturating_sub(base_tokens) / 10;
-    let first = largest_prefix_within(window.lines, head_target);
-    let remaining = window.lines.len().saturating_sub(first);
+    let contiguous = if window.dropped > 0 {
+        window.split
+    } else {
+        window.lines.len()
+    };
+    let first = largest_prefix_within(&window.lines[..contiguous], head_target);
+    let remaining = window.lines.len().saturating_sub(if window.dropped > 0 {
+        window.split
+    } else {
+        first
+    });
 
     let mut low = 0;
     let mut high = remaining;
@@ -347,7 +356,7 @@ fn window_candidate(window: &ForegroundWindow<'_>, bounds: WindowBounds) -> Stri
         .copied()
         .fold(0_u64, u64::saturating_add);
     let garble_note = run_garble_note(invalid);
-    let drop_note = dropped_note(window.dropped);
+    let drop_note = dropped_note(window.dropped, window.dropped_bytes);
     let leading = match (drop_note.as_deref(), garble_note.as_deref()) {
         (Some(drop_note), Some(garble_note)) => Some(format!("{drop_note}\n\n{garble_note}")),
         (Some(drop_note), None) => Some(drop_note.to_string()),
@@ -376,10 +385,10 @@ fn join_notes(first: Option<&str>, second: Option<&str>) -> Option<String> {
 /// Reports ring-buffer loss as a bare fact: what to do about it is the caller's
 /// call, and the only remedy would be re-running a command whose sheer output
 /// volume makes heavy side effects likely (2026-07-25).
-pub(crate) fn dropped_note(dropped: u64) -> Option<String> {
+pub(crate) fn dropped_note(dropped: u64, bytes: u64) -> Option<String> {
     (dropped > 0).then(|| {
         format!(
-            "(Note: {dropped} earlier {} {} dropped from the buffer and cannot be retrieved.)",
+            "(Note: {dropped} {} ({bytes} content bytes) {} dropped from the buffer and cannot be retrieved.)",
             plural(dropped, "line", "lines"),
             if dropped == 1 { "was" } else { "were" }
         )
@@ -522,7 +531,7 @@ mod tests {
             crate::ToolContent::Image { .. } => panic!("expected text"),
         };
         assert!(text.starts_with(
-            "(Note: 1 earlier line was dropped from the buffer and cannot be retrieved.)"
+            "(Note: 1 line (3 content bytes) was dropped from the buffer and cannot be retrieved.)"
         ));
         assert!(text.contains("of 2 lines; exited 0."));
     }
@@ -531,8 +540,8 @@ mod tests {
     fn empty_output_line_and_drop_note_grammar_are_exact() {
         assert_eq!(compose_lines(&[String::new()], "(status)"), "\n\n(status)");
         assert_eq!(
-            dropped_note(2).unwrap(),
-            "(Note: 2 earlier lines were dropped from the buffer and cannot be retrieved.)"
+            dropped_note(2, 42).unwrap(),
+            "(Note: 2 lines (42 content bytes) were dropped from the buffer and cannot be retrieved.)"
         );
     }
 

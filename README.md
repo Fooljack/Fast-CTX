@@ -4,7 +4,7 @@
 
 ## Windows x64 · Codex + CC Switch
 
-**[下载修复版 ZIP](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.3/fastctx-x86_64-pc-windows-msvc.zip)** · [中文安装和旧版升级](./docs/install-windows-release.md) · [SHA256SUMS](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.3/SHA256SUMS)
+**[下载修复版 ZIP](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.4/fastctx-x86_64-pc-windows-msvc.zip)** · [中文安装和旧版升级](./docs/install-windows-release.md) · [SHA256SUMS](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.4/SHA256SUMS)
 
 先安装 Git for Windows，退出正在使用旧版 FastCtx 的客户端。完整解压 ZIP，在解压目录打开 PowerShell。
 只配置 Codex 和可选的 CC Switch 时，运行下面这一条命令。
@@ -17,13 +17,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-fastctx-window
 `-NoLaunchCcSwitch` 重新运行，用输出的服务器 JSON 更新 MCP 中的 `fastctx`。完全重启 Codex 后开新会话。
 如需同时配置已安装的 Claude Code，去掉 `-SkipClaudeCode`。
 
-**Windows x64 · 0.3.3** · [Download the verified package](https://github.com/Fooljack/Fast-CTX/releases/tag/windows-0.3.3).
+**Windows x64 · 0.3.4** · [Download the verified package](https://github.com/Fooljack/Fast-CTX/releases/tag/windows-0.3.4).
 The command above installs Codex and optionally imports into CC Switch. Install Git for Windows first.
 Exit old clients, extract into an empty folder, run the command there, and restart Codex.
 For an existing CC Switch entry, add `-NoLaunchCcSwitch` and paste the printed server JSON into its MCP editor.
 Run `.\fastctx.exe --version` in the extracted folder and check the [executable hash](./checksums/SHA256SUMS).
-This Windows release reduces long-session memory growth, speeds up batch reads and fixes job output and replacement bugs.
-See [measurements and trade-offs (中文)](./docs/architecture-0.3.2.zh-CN.md). Linux and macOS archives remain at v0.3.1.
+Windows 0.3.4 reconnects after engine loss and supports long Bash commands, Unicode continuations, Office text, glob exclusions and JSON details.
+See [Windows behavior and limits (中文)](./docs/architecture-0.3.4.zh-CN.md). Linux and macOS archives remain at v0.3.1.
 
 > This is the Fooljack Windows-hardened fork of
 > [yc-duan/fastctx](https://github.com/yc-duan/fastctx), synchronized to upstream
@@ -58,7 +58,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap
 The bootstrap follows GitHub's latest stable Release redirect, downloads exactly the
 Windows ZIP and Release-level `SHA256SUMS` from constructed HTTPS GitHub URLs,
 verifies the archive, and delegates to its packaged installer without calling the
-rate-limited GitHub API. Use `-Tag windows-0.3.3` to pin this release instead of following
+rate-limited GitHub API. Use `-Tag windows-0.3.4` to pin this release instead of following
 `latest`.
 
 For a manual installation, download `fastctx-x86_64-pc-windows-msvc.zip` and the
@@ -304,10 +304,10 @@ FastCtx provides nine MCP tools:
 121	    ...
 159	}
 
-(Partial: lines 120-159 of 512 shown. Continue with offset=160.)
+(Complete: requested range; lines 120-159 of 512 shown.)
 ```
 
-The continuation parameters in the final status line can be used directly in the next call. In this example, pass `offset=160` to read the next section.
+An explicit range is complete once the requested rows are delivered. Follow a `Partial` note exactly, including the 1-based Unicode scalar `character` on a split line. Batch `limit` defaults each member's line count. The default build also extracts text from DOCX, XLSX and PPTX.
 
 When several known text files are relevant, batch them into one call instead of paying one agent round trip per file:
 
@@ -393,7 +393,7 @@ If a file changes during a directory search, `grep` reports that file as skipped
 
 ### `glob`
 
-`glob` finds files with a pattern relative to the search root:
+`glob` accepts one string or an array of patterns relative to the search root. Exclusions such as `!tests/**` win over inclusions. Use `output_mode="details"` for one JSON object per file containing `path`, `bytes`, and UTC `modified`.
 
 ```json
 {

@@ -11,6 +11,7 @@ fn request(path: &std::path::Path) -> ReadRequest {
     ReadRequest {
         file_path: Some(normalized(path)),
         files: None,
+        character: None,
         offset: None,
         limit: None,
         pages: None,
@@ -24,6 +25,7 @@ fn batch_request(files: Vec<BatchReadEntry>) -> ReadRequest {
     ReadRequest {
         file_path: None,
         files: Some(files),
+        character: None,
         offset: None,
         limit: None,
         pages: None,
@@ -36,6 +38,7 @@ fn batch_request(files: Vec<BatchReadEntry>) -> ReadRequest {
 fn batch_entry(path: &std::path::Path) -> BatchReadEntry {
     BatchReadEntry {
         path: normalized(path),
+        character: None,
         offset: None,
         limit: None,
         encoding: None,
@@ -68,7 +71,7 @@ fn batch_read_preserves_request_order_and_scopes_transcoding_notes() {
 }
 
 #[test]
-fn batch_read_continues_after_an_explicit_page_and_returns_an_exact_cursor() {
+fn batch_read_finishes_an_explicit_range_before_the_next_entry() {
     let temp = tempfile::tempdir().unwrap();
     let paged = temp.path().join("paged.txt");
     let tail = temp.path().join("tail.txt");
@@ -80,10 +83,9 @@ fn batch_read_continues_after_an_explicit_page_and_returns_an_exact_cursor() {
     assert_eq!(
         text(read_file(batch_request(vec![first, batch_entry(&tail)]))),
         format!(
-            "=== {} (lines 1-2 of 3) ===\n1\tone\n2\ttwo\n\n=== {} (lines 1-1 of 1) ===\n1\ttail\n\n(Partial: 1 of 2 files processed. Continue with files=[{{\"path\":\"{}\",\"offset\":3}}].)",
+            "=== {} (lines 1-2 of 3) ===\n1\tone\n2\ttwo\n\n=== {} (lines 1-1 of 1) ===\n1\ttail\n\n(Complete: 2 files processed.)",
             normalized(&paged),
-            normalized(&tail),
-            normalized(&paged)
+            normalized(&tail)
         )
     );
 
@@ -198,9 +200,9 @@ fn batch_read_rejects_every_request_shape_error_before_file_processing() {
             "The top-level offset parameter cannot be combined with files; set it inside the files entries instead.",
         ),
         (
-            "limit",
-            |request: &mut ReadRequest| request.limit = Some(1),
-            "The top-level limit parameter cannot be combined with files; set it inside the files entries instead.",
+            "character",
+            |request: &mut ReadRequest| request.character = Some(1),
+            "The top-level character parameter cannot be combined with files; set it inside the files entries instead.",
         ),
         (
             "encoding",
@@ -247,6 +249,18 @@ fn batch_read_rejects_every_request_shape_error_before_file_processing() {
         error_text(read_file(batch_request(vec![zero_limit]))),
         "Invalid limit value: 0. Expected an integer >= 1."
     );
+    let mut zero_default = batch_request(vec![batch_entry(&path)]);
+    zero_default.limit = Some(0);
+    assert_eq!(
+        error_text(read_file(zero_default)),
+        "Invalid limit value: 0. Expected an integer >= 1."
+    );
+    let mut zero_character = batch_entry(&path);
+    zero_character.character = Some(0);
+    assert_eq!(
+        error_text(read_file(batch_request(vec![zero_character]))),
+        "Invalid character value: 0. Expected an integer >= 1."
+    );
     let mut invalid_encoding = batch_entry(&path);
     invalid_encoding.encoding = Some("not-an-encoding".to_string());
     assert_eq!(
@@ -264,6 +278,7 @@ fn batch_read_reports_a_relative_entry_inline_without_discarding_neighbors() {
     let response = read_file(batch_request(vec![
         BatchReadEntry {
             path: relative.to_string(),
+            character: None,
             offset: None,
             limit: None,
             encoding: None,
@@ -316,7 +331,7 @@ fn batch_read_accepts_repeated_paths_as_independent_line_ranges() {
     assert_eq!(
         text(read_file(batch_request(vec![first, second]))),
         format!(
-            "=== {path} (lines 1-2 of 4) ===\n1\tone\n2\ttwo\n\n=== {path} (lines 3-4 of 4) ===\n3\tthree\n4\tfour\n\n(Partial: 1 of 2 files processed. Continue with files=[{{\"path\":\"{path}\",\"offset\":3}}].)",
+            "=== {path} (lines 1-2 of 4) ===\n1\tone\n2\ttwo\n\n=== {path} (lines 3-4 of 4) ===\n3\tthree\n4\tfour\n\n(Complete: 2 files processed.)",
             path = normalized(&path)
         )
     );
@@ -348,13 +363,14 @@ fn read_lf_and_crlf_files_have_byte_identical_output() {
 }
 
 #[test]
-fn read_offset_limit_has_exact_continuation_note() {
+fn read_offset_limit_reports_the_requested_range_as_complete() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("sample.txt");
     write(&path, b"one\ntwo\nthree");
     let response = read_file(ReadRequest {
         file_path: Some(normalized(&path)),
         files: None,
+        character: None,
         offset: Some(2),
         limit: Some(1),
         pages: None,
@@ -365,7 +381,7 @@ fn read_offset_limit_has_exact_continuation_note() {
 
     assert_eq!(
         text(response),
-        "2\ttwo\n\n(Partial: line 2 of 3 shown. Continue with offset=3.)"
+        "2\ttwo\n\n(Complete: requested range; line 2 of 3 shown.)"
     );
 }
 
@@ -378,6 +394,7 @@ fn read_offset_page_that_reaches_eof_uses_a_complete_terminal_note() {
         text(read_file(ReadRequest {
             file_path: Some(normalized(&path)),
             files: None,
+            character: None,
             offset: Some(2),
             limit: Some(10),
             pages: None,
@@ -419,7 +436,7 @@ fn default_text_read_is_bounded_only_by_the_token_budget() {
         request
     }));
     assert!(
-        paged.ends_with("(Partial: lines 1-10 of 2100 shown. Continue with offset=11.)"),
+        paged.ends_with("(Complete: requested range; lines 1-10 of 2100 shown.)"),
         "{}",
         tail(&paged)
     );
@@ -477,6 +494,7 @@ fn read_empty_offset_and_directory_paths_use_contract_messages() {
         text(read_file(ReadRequest {
             file_path: Some(normalized(&short)),
             files: None,
+            character: None,
             offset: Some(2),
             limit: None,
             pages: None,
@@ -493,6 +511,7 @@ fn read_empty_offset_and_directory_paths_use_contract_messages() {
         text(read_file(ReadRequest {
             file_path: Some(normalized(&two_lines)),
             files: None,
+            character: None,
             offset: Some(3),
             limit: None,
             pages: None,
@@ -531,6 +550,7 @@ fn read_rejects_binary_and_non_pdf_pages() {
         error_text(read_file(ReadRequest {
             file_path: Some(normalized(&text_path)),
             files: None,
+            character: None,
             offset: None,
             limit: None,
             pages: Some("1".to_string()),
@@ -544,6 +564,7 @@ fn read_rejects_binary_and_non_pdf_pages() {
         error_text(read_file(ReadRequest {
             file_path: Some(normalized(&text_path)),
             files: None,
+            character: None,
             offset: None,
             limit: None,
             pages: None,
@@ -950,21 +971,148 @@ fn explicit_legacy_decoding_warns_when_raw_bytes_are_valid_multibyte_utf8() {
 }
 
 #[test]
-fn read_truncates_a_single_unicode_line_at_2000_characters() {
+fn read_resumes_an_oversized_final_line_at_the_next_unicode_scalar() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("long.txt");
-    write(&path, "界".repeat(2_001));
+    write(&path, format!("{}🚀尾", "界".repeat(2_000)));
     assert_eq!(
         text(read_file(request(&path))),
         format!(
-            "1\t{}... [line truncated: 2001 chars total]\n\n(Complete: reached end of file; line 1 of 1 shown.)",
+            "1\t{}\n\n(Partial: line 1 of 1 shown. Continue with offset=1, character=2001.)",
             "界".repeat(2_000)
+        )
+    );
+    let mut next = request(&path);
+    next.offset = Some(1);
+    next.character = Some(2_001);
+    assert_eq!(
+        text(read_file(next)),
+        "1\t🚀尾\n\n(Complete: reached end of file; line 1 of 1 shown.)"
+    );
+}
+
+#[test]
+fn batch_limit_is_a_per_entry_default_and_survives_an_incomplete_line() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("long.txt");
+    let other = temp.path().join("other.txt");
+    let prefix = "界🚀".repeat(1_000);
+    write(&path, format!("start\r\n{prefix}尾\r\nexcluded"));
+    write(&other, "first\nsecond\nexcluded");
+    let mut first = batch_entry(&path);
+    first.encoding = Some("utf-8".to_string());
+    let mut last = batch_entry(&other);
+    last.limit = Some(1);
+    let mut input = batch_request(vec![first, batch_entry(&other), last]);
+    input.limit = Some(2);
+    let output = text(read_file(input));
+    let (body, suffix) = output
+        .split_once("\n\n(Partial: 0 of 3 files processed. Continue with files=")
+        .unwrap();
+    assert_eq!(
+        body,
+        format!(
+            "=== {} (lines 1-2 of 3) ===\n1\tstart\n2\t{prefix}",
+            normalized(&path)
+        )
+    );
+    let pending: Vec<BatchReadEntry> =
+        serde_json::from_str(suffix.strip_suffix(".)").unwrap()).unwrap();
+    assert_eq!(pending.len(), 3);
+    assert_eq!(pending[0].offset, Some(2));
+    assert_eq!(pending[0].character, Some(2_001));
+    assert_eq!(pending[0].limit, Some(1));
+    assert_eq!(pending[0].encoding.as_deref(), Some("utf-8"));
+    assert_eq!(pending[1].limit, Some(2));
+    assert_eq!(pending[2].limit, Some(1));
+    assert_eq!(
+        text(read_file(batch_request(pending))),
+        format!(
+            "=== {} (lines 2-2 of 3) ===\n2\t尾\n\n=== {other} (lines 1-2 of 3) ===\n1\tfirst\n2\tsecond\n\n=== {other} (lines 1-1 of 3) ===\n1\tfirst\n\n(Complete: 3 files processed.)",
+            normalized(&path),
+            other = normalized(&other)
         )
     );
 }
 
 #[test]
-fn read_orders_transcoding_before_the_exact_continuation_note() {
+fn read_long_line_respects_encoding_and_remaining_line_limit_across_multiple_pages() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("long-utf16.txt");
+    let prefix = "界🚀".repeat(1_000);
+    let source = format!("start\r\n{prefix}{prefix}尾\r\nlast\r\nexcluded");
+    write(
+        &path,
+        source
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    let mut input = request(&path);
+    input.limit = Some(3);
+    input.encoding = Some("utf-16le".to_string());
+    let initial = text(read_file(input.clone()));
+    assert!(
+        initial.starts_with(&format!("1\tstart\n2\t{prefix}\n\n")),
+        "{initial}"
+    );
+    assert!(
+        initial
+            .ends_with("Continue with offset=2, character=2001, limit=2, encoding=\"utf-16le\".)")
+    );
+    input.offset = Some(2);
+    input.limit = Some(2);
+    input.character = Some(2_001);
+    let second = text(read_file(input.clone()));
+    assert!(second.starts_with(&format!("2\t{prefix}\n\n")), "{second}");
+    assert!(
+        second
+            .ends_with("Continue with offset=2, character=4001, limit=2, encoding=\"utf-16le\".)")
+    );
+    input.character = Some(4_001);
+    let last = text(read_file(input));
+    assert!(last.starts_with("2\t尾\n3\tlast\n\n"), "{last}");
+    assert!(last.ends_with("(Complete: requested range; lines 2-3 of 4 shown.)"));
+}
+
+#[test]
+fn read_character_rejects_invalid_positions_and_non_text_channels() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("sample.txt");
+    write(&path, "🚀\r\nnext");
+    let mut single = request(&path);
+    single.character = Some(0);
+    assert_eq!(
+        error_text(read_file(single.clone())),
+        "Invalid character value: 0. Expected an integer >= 1."
+    );
+    single.character = Some(2);
+    let error = "Invalid character value: 2. Position exceeds the length of line 1.";
+    assert_eq!(error_text(read_file(single.clone())), error);
+    let mut first = batch_entry(&path);
+    first.character = Some(2);
+    let output = text(read_file(batch_request(vec![first, batch_entry(&path)])));
+    assert!(output.contains(error));
+    assert!(output.contains("1\t🚀\n2\tnext"));
+    single.view = Some("hex".to_string());
+    assert_eq!(
+        error_text(read_file(single)),
+        "The character parameter cannot be combined with view=\"hex\"."
+    );
+    for name in ["sample.pdf", "sample.png"] {
+        let document = temp.path().join(name);
+        write(&document, b"fixture");
+        let mut input = request(&document);
+        input.character = Some(1);
+        assert_eq!(
+            error_text(read_file(input)),
+            "The character parameter only applies to text files."
+        );
+    }
+}
+
+#[test]
+fn read_orders_transcoding_before_the_exact_range_note() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("paged-gbk.txt");
     write(
@@ -976,6 +1124,7 @@ fn read_orders_transcoding_before_the_exact_continuation_note() {
         text(read_file(ReadRequest {
             file_path: Some(normalized(&path)),
             files: None,
+            character: None,
             offset: Some(1),
             limit: Some(1),
             pages: None,
@@ -983,7 +1132,7 @@ fn read_orders_transcoding_before_the_exact_continuation_note() {
             encoding: None,
             view: None,
         })),
-        "1\t第一行包含足够多的中文字符用于可信检测\n\n(Note: decoded from GBK; output is UTF-8.)\n(Partial: line 1 of 3 shown. Continue with offset=2.)"
+        "1\t第一行包含足够多的中文字符用于可信检测\n\n(Note: decoded from GBK; output is UTF-8.)\n(Complete: requested range; line 1 of 3 shown.)"
     );
 }
 
@@ -1039,6 +1188,7 @@ fn relative_existing_path_still_requests_the_absolute_path() {
     let response = read_file(ReadRequest {
         file_path: Some("README.md".to_string()),
         files: None,
+        character: None,
         offset: None,
         limit: None,
         pages: None,
@@ -1243,6 +1393,7 @@ fn read_large_file_uses_tail_note_without_total_count() {
     let output = text(read_file(ReadRequest {
         file_path: Some(normalized(&path)),
         files: None,
+        character: None,
         offset: Some(1),
         limit: Some(1),
         pages: None,
@@ -1252,15 +1403,14 @@ fn read_large_file_uses_tail_note_without_total_count() {
     }));
     assert_eq!(
         output,
-        "1\tfirst\n\n(Partial: line 1 shown. Continue with offset=2.)"
+        "1\tfirst\n\n(Complete: requested range; line 1 shown.)"
     );
     let mut entry = batch_entry(&path);
     entry.limit = Some(1);
     assert_eq!(
         text(read_file(batch_request(vec![entry]))),
         format!(
-            "=== {} (lines 1-1) ===\n1\tfirst\n\n(Partial: 0 of 1 files processed. Continue with files=[{{\"path\":\"{}\",\"offset\":2}}].)",
-            normalized(&path),
+            "=== {} (lines 1-1) ===\n1\tfirst\n\n(Complete: 1 file processed.)",
             normalized(&path)
         )
     );
@@ -1286,6 +1436,7 @@ fn read_large_sparse_file_at_true_eof_restores_the_total_line_count() {
         text(read_file(ReadRequest {
             file_path: Some(normalized(&path)),
             files: None,
+            character: None,
             offset: Some(4),
             limit: Some(10),
             pages: None,

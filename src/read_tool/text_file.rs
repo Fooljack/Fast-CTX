@@ -1,9 +1,6 @@
 //! Strict incremental decoding, line collection, and budget closure for text reads.
 
-use super::{
-    MAX_LINE_CHARS, TOTAL_COUNT_SIZE_LIMIT, UNBOUNDED_LINE_LIMIT, binary_error,
-    binary_error_message,
-};
+use super::{MAX_LINE_CHARS, TOTAL_COUNT_SIZE_LIMIT, UNBOUNDED_LINE_LIMIT, binary_error_message};
 use crate::budget::{LineTokenCounter, TokenBudget, assemble_text, estimate_tokens};
 use crate::encoding::{EncodingDecision, StreamDecodeFailure, validate_file_encoding};
 use crate::model::ToolResponse;
@@ -11,374 +8,415 @@ use crate::paths::io_error_message;
 use std::fs;
 use std::path::Path;
 
+#[derive(Clone, Copy)]
+pub(super) struct TextWindow {
+    pub(super) offset: usize,
+    pub(super) limit: Option<usize>,
+    pub(super) character: Option<usize>,
+}
+
+impl TextWindow {
+    pub(super) fn new(
+        offset: Option<usize>,
+        limit: Option<usize>,
+        character: Option<usize>,
+    ) -> Self {
+        Self {
+            offset: offset.unwrap_or(1),
+            limit,
+            character,
+        }
+    }
+
+    pub(super) fn validate(self) -> Result<(), String> {
+        for (name, value) in [
+            ("offset", Some(self.offset)),
+            ("limit", self.limit),
+            ("character", self.character),
+        ] {
+            if value == Some(0) {
+                return Err(format!(
+                    "Invalid {name} value: 0. Expected an integer >= 1."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn arguments(self, encoding: Option<&str>) -> String {
+        let mut args = format!("offset={}", self.offset);
+        if let Some(character) = self.character {
+            args.push_str(&format!(", character={character}"));
+        }
+        if let Some(limit) = self.limit {
+            args.push_str(&format!(", limit={limit}"));
+        }
+        if let Some(encoding) = encoding {
+            args.push_str(&format!(", encoding={}", serde_json::json!(encoding)));
+        }
+        args
+    }
+}
+
 pub(super) fn read_text_file(
     path: &Path,
     path_display: &str,
-    offset: Option<usize>,
-    limit: Option<usize>,
+    window: TextWindow,
     explicit_encoding: Option<&str>,
     binary_type: Option<&str>,
     budget: TokenBudget,
 ) -> ToolResponse {
-    let offset = offset.unwrap_or(1);
-    let limit = limit.unwrap_or(UNBOUNDED_LINE_LIMIT);
-    if offset == 0 {
-        return ToolResponse::error("Invalid offset value: 0. Expected an integer >= 1.");
+    match read_text_page(
+        path,
+        path_display,
+        window,
+        explicit_encoding,
+        binary_type,
+        budget.value,
+    ) {
+        Ok(page) => page.into_response(explicit_encoding, budget),
+        Err(TextIssue::Warning(message)) => ToolResponse::text(message),
+        Err(TextIssue::Error(message)) => ToolResponse::error(message),
     }
-    if limit == 0 {
-        return ToolResponse::error("Invalid limit value: 0. Expected an integer >= 1.");
-    }
-    let file_size = match fs::metadata(path) {
-        Ok(metadata) => metadata.len(),
-        Err(error) => return ToolResponse::error(io_error_message(path, &error)),
-    };
-    let validated = match validate_file_encoding(path, explicit_encoding) {
-        Ok(EncodingDecision::Text(validated)) => validated,
-        Ok(EncodingDecision::Binary) => return binary_error(path_display, binary_type),
-        Ok(EncodingDecision::Rejected(rejection)) => {
-            return ToolResponse::error(rejection.message(path_display));
-        }
-        Err(error) => return ToolResponse::error(io_error_message(path, &error)),
-    };
-    if validated.total_lines == 0 {
-        return ToolResponse::text("Warning: the file exists but is empty.");
-    }
-    let transcoding_note = validated.transcoding_note();
-
-    let total_is_known = file_size <= TOTAL_COUNT_SIZE_LIMIT;
-    let mut collector = LineCollector::new(offset, limit, budget.value, total_is_known);
-    let exhausted = match validated.stream_text(path, |chunk| collector.push(chunk)) {
-        Ok(exhausted) => exhausted,
-        Err(StreamDecodeFailure::Io(error)) => {
-            return ToolResponse::error(io_error_message(path, &error));
-        }
-        Err(StreamDecodeFailure::Malformed) => {
-            return ToolResponse::error(validated.malformed_rejection().message(path_display));
-        }
-    };
-    if exhausted {
-        collector.finish_eof();
-    }
-    collector.into_response(transcoding_note, budget)
 }
 
-pub(super) struct BatchTextContent {
-    pub(super) first: usize,
-    pub(super) lines: Vec<String>,
-    pub(super) total_lines: usize,
-    pub(super) total_is_known: bool,
-    pub(super) transcoding_note: Option<String>,
-    pub(super) slice_complete: bool,
+pub(super) enum TextIssue {
+    Warning(String),
+    Error(String),
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn read_batch_text_file(
+impl From<String> for TextIssue {
+    fn from(message: String) -> Self {
+        Self::Error(message)
+    }
+}
+
+pub(super) fn read_text_page(
     path: &Path,
     path_display: &str,
-    offset: Option<usize>,
-    limit: Option<usize>,
+    window: TextWindow,
     explicit_encoding: Option<&str>,
     binary_type: Option<&str>,
     collection_budget: usize,
-) -> Result<BatchTextContent, String> {
-    let offset = offset.unwrap_or(1);
-    let limit = limit.unwrap_or(UNBOUNDED_LINE_LIMIT);
+) -> Result<TextPage, TextIssue> {
+    window.validate()?;
+    #[cfg(feature = "office")]
+    if super::office::supports(path) {
+        if explicit_encoding.is_some() {
+            return Err(TextIssue::Error(
+                "The encoding parameter does not apply to Office documents.".to_string(),
+            ));
+        }
+        let bytes = super::office::extract(path)?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| "Office extraction produced invalid UTF-8.".to_string())?;
+        let total =
+            text.bytes().filter(|&byte| byte == b'\n').count() + usize::from(!text.is_empty());
+        let mut collector = LineCollector::new(window, collection_budget, total, true, None)?;
+        let exhausted = collector.push(text);
+        return collector.finish(exhausted);
+    }
+
     let file_size = fs::metadata(path)
         .map_err(|error| io_error_message(path, &error))?
         .len();
     let validated = match validate_file_encoding(path, explicit_encoding) {
         Ok(EncodingDecision::Text(validated)) => validated,
         Ok(EncodingDecision::Binary) => {
-            return Err(binary_error_message(path_display, binary_type));
+            return Err(binary_error_message(path_display, binary_type).into());
         }
         Ok(EncodingDecision::Rejected(rejection)) => {
-            return Err(rejection.message(path_display));
+            return Err(rejection.message(path_display).into());
         }
-        Err(error) => return Err(io_error_message(path, &error)),
+        Err(error) => return Err(io_error_message(path, &error).into()),
     };
-    if validated.total_lines == 0 {
-        return Err("Warning: the file exists but is empty.".to_string());
-    }
-    if validated.total_lines < offset {
-        let noun = if validated.total_lines == 1 {
-            "line"
-        } else {
-            "lines"
-        };
-        return Err(format!(
-            "Warning: the file has only {} {noun}, but offset={offset} was requested.",
-            validated.total_lines
-        ));
-    }
-    let total_lines = validated.total_lines;
-    let total_is_known = file_size <= TOTAL_COUNT_SIZE_LIMIT;
-    let transcoding_note = validated.transcoding_note();
-    let mut collector = LineCollector::new(offset, limit, collection_budget, total_is_known);
+    let mut collector = LineCollector::new(
+        window,
+        collection_budget,
+        validated.total_lines,
+        file_size <= TOTAL_COUNT_SIZE_LIMIT,
+        validated.transcoding_note(),
+    )?;
     let exhausted = match validated.stream_text(path, |chunk| collector.push(chunk)) {
         Ok(exhausted) => exhausted,
-        Err(StreamDecodeFailure::Io(error)) => return Err(io_error_message(path, &error)),
+        Err(StreamDecodeFailure::Io(error)) => return Err(io_error_message(path, &error).into()),
         Err(StreamDecodeFailure::Malformed) => {
-            return Err(validated.malformed_rejection().message(path_display));
+            return Err(validated.malformed_rejection().message(path_display).into());
         }
     };
-    if exhausted {
-        collector.finish_eof();
+    collector.finish(exhausted)
+}
+
+pub(super) struct TextPage {
+    pub(super) window: TextWindow,
+    pub(super) lines: Vec<String>,
+    pub(super) total_lines: usize,
+    pub(super) total_is_known: bool,
+    pub(super) transcoding_note: Option<String>,
+    // Only the final stored line can be incomplete. If the budget later
+    // removes that line, the next request resumes at its beginning.
+    next_character: Option<usize>,
+}
+
+impl TextPage {
+    pub(super) fn continuation(&self, shown: usize) -> Option<TextWindow> {
+        let character = if shown == self.lines.len() {
+            self.next_character
+        } else {
+            None
+        };
+        let finished = shown - usize::from(character.is_some());
+        let offset = self.window.offset.saturating_add(finished);
+        if offset > self.total_lines || self.window.limit.is_some_and(|limit| finished >= limit) {
+            return None;
+        }
+        Some(TextWindow {
+            offset,
+            character,
+            limit: self.window.limit.map(|limit| limit - finished),
+        })
     }
-    Ok(BatchTextContent {
-        first: offset,
-        lines: collector.rendered,
-        total_lines,
-        total_is_known,
-        transcoding_note,
-        slice_complete: !collector.storage_saturated,
-    })
+
+    fn output(&self, shown: usize, encoding: Option<&str>) -> String {
+        let first = self.window.offset;
+        let last = first + (shown - 1);
+        let total = self.total_lines;
+        let mut span = line_span(first, last);
+        let next = self.continuation(shown);
+        if self.total_is_known || (next.is_none() && last == total) {
+            span.push_str(&format!(" of {total}"));
+        }
+        let mut notes = Vec::new();
+        if let Some(note) = &self.transcoding_note {
+            notes.push(note.clone());
+        }
+        notes.push(match next {
+            Some(cursor) => format!(
+                "(Partial: {span} shown. Continue with {}.)",
+                cursor.arguments(encoding)
+            ),
+            None if last == total => format!("(Complete: reached end of file; {span} shown.)"),
+            None => format!("(Complete: requested range; {span} shown.)"),
+        });
+        assemble_text(&self.lines[..shown], &notes)
+    }
+
+    fn into_response(mut self, encoding: Option<&str>, budget: TokenBudget) -> ToolResponse {
+        let fits =
+            |output: &str| output.len() <= budget.value || estimate_tokens(output) <= budget.value;
+        for shown in (1..=self.lines.len()).rev() {
+            let output = self.output(shown, encoding);
+            if fits(&output) {
+                return ToolResponse::text(output);
+            }
+        }
+        if self.fit_first_fragment(|page| fits(&page.output(1, encoding))) {
+            return ToolResponse::text(self.output(1, encoding));
+        }
+        ToolResponse::error(format!(
+            "{}={} is too small to return the required continuation note. Increase it and retry.",
+            budget.variable, budget.value
+        ))
+    }
+
+    /// Fall back to a nonempty scalar prefix only when no complete line (or
+    /// capped fragment) fits. The probe includes each caller's exact footer.
+    pub(super) fn fit_first_fragment(&mut self, mut fits: impl FnMut(&Self) -> bool) -> bool {
+        self.lines.truncate(1);
+        let line = std::mem::take(&mut self.lines[0]);
+        let (_, content) = line.split_once('\t').expect("numbered line");
+        let prefix_len = line.len() - content.len();
+        let boundaries = content
+            .char_indices()
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let first = self.window.character.unwrap_or(1);
+        let probe = |page: &mut Self, count: usize| {
+            page.lines[0].clear();
+            page.lines[0].push_str(&line[..prefix_len + boundaries[count]]);
+            page.next_character = Some(first + count);
+        };
+        let mut low = 1;
+        let mut high = boundaries.len();
+        let mut best = 0;
+        while low < high {
+            let count = low + (high - low) / 2;
+            probe(self, count);
+            if fits(self) {
+                best = count;
+                low = count + 1;
+            } else {
+                high = count;
+            }
+        }
+        if best == 0 {
+            return false;
+        }
+        probe(self, best);
+        true
+    }
 }
 
 struct LineCollector {
-    offset: usize,
-    request_end: usize,
+    page: TextPage,
     budget: usize,
-    total_is_known: bool,
     line_number: usize,
     current_prefix: String,
     current_chars: usize,
     current_ends_with_cr: bool,
-    decoded_any: bool,
-    last_was_newline: bool,
-    rendered: Vec<String>,
     body_bytes: usize,
     body_tokens: Option<LineTokenCounter>,
-    storage_saturated: bool,
-    total_lines: usize,
-    stopped_early: bool,
+    invalid_character: bool,
 }
 
 impl LineCollector {
-    fn new(offset: usize, limit: usize, budget: usize, total_is_known: bool) -> Self {
-        Self {
-            offset,
-            request_end: offset.saturating_add(limit.saturating_sub(1)),
+    fn new(
+        window: TextWindow,
+        budget: usize,
+        total_lines: usize,
+        total_is_known: bool,
+        transcoding_note: Option<String>,
+    ) -> Result<Self, TextIssue> {
+        if total_lines == 0 {
+            return Err(TextIssue::Warning(
+                "Warning: the file exists but is empty.".to_string(),
+            ));
+        }
+        if total_lines < window.offset {
+            let noun = if total_lines == 1 { "line" } else { "lines" };
+            return Err(TextIssue::Warning(format!(
+                "Warning: the file has only {total_lines} {noun}, but offset={} was requested.",
+                window.offset
+            )));
+        }
+        Ok(Self {
+            page: TextPage {
+                window,
+                lines: Vec::new(),
+                total_lines,
+                total_is_known,
+                transcoding_note,
+                next_character: None,
+            },
             budget,
-            total_is_known,
             line_number: 1,
             current_prefix: String::new(),
             current_chars: 0,
             current_ends_with_cr: false,
-            decoded_any: false,
-            last_was_newline: false,
-            rendered: Vec::new(),
             body_bytes: 0,
             body_tokens: None,
-            storage_saturated: false,
-            total_lines: 0,
-            stopped_early: false,
+            invalid_character: false,
+        })
+    }
+
+    fn skip_chars(&self) -> usize {
+        if self.line_number == self.page.window.offset {
+            self.page.window.character.unwrap_or(1) - 1
+        } else {
+            0
         }
     }
 
     fn push(&mut self, mut text: &str) -> bool {
-        // Preserve full-stream decoding and line counts. Outside the requested
-        // window only LF affects the result, so skip character-by-character work.
-        if !text.is_empty()
-            && (self.line_number < self.offset
-                || (self.total_is_known
-                    && (self.line_number > self.request_end || self.storage_saturated)))
-        {
-            let lines = text.bytes().filter(|&byte| byte == b'\n').count();
-            let next = self.line_number.saturating_add(lines);
-            self.decoded_any = true;
-            if next < self.offset || self.line_number >= self.offset {
-                self.line_number = next;
+        // The validation pass already counted the entire file. Skip preceding
+        // lines bytewise, and stop the second decoding pass once the page ends.
+        let offset = self.page.window.offset;
+        if self.line_number < offset {
+            let skip = offset - self.line_number;
+            let breaks = text.bytes().filter(|&byte| byte == b'\n').count();
+            if breaks < skip {
+                self.line_number += breaks;
                 return true;
             }
-            let skip = self.offset - self.line_number;
             let (end, _) = text
                 .match_indices('\n')
                 .nth(skip - 1)
                 .expect("counted LF exists");
-            self.line_number = self.offset;
+            self.line_number = offset;
             text = &text[end + 1..];
         }
         for ch in text.chars() {
-            self.decoded_any = true;
-            if self.line_number > self.request_end && !self.total_is_known {
-                self.total_lines = self.line_number;
-                self.stopped_early = true;
-                return false;
-            }
             if ch == '\n' {
-                self.last_was_newline = true;
                 if !self.finish_line() {
-                    self.stopped_early = true;
                     return false;
                 }
                 continue;
             }
-            self.last_was_newline = false;
-            self.current_chars = self.current_chars.saturating_add(1);
+            self.current_chars += 1;
             self.current_ends_with_cr = ch == '\r';
-            if self.should_capture_current() && self.current_chars <= MAX_LINE_CHARS {
+            let count = self.current_chars.saturating_sub(self.skip_chars());
+            if (1..=MAX_LINE_CHARS).contains(&count) {
                 self.current_prefix.push(ch);
+            } else if count > MAX_LINE_CHARS + usize::from(self.current_ends_with_cr) {
+                // One extra CR may be the start of CRLF. Any more data proves
+                // the fragment is partial, even at a decoder chunk boundary.
+                return self.finish_line();
             }
         }
         true
-    }
-
-    fn should_capture_current(&self) -> bool {
-        !self.storage_saturated
-            && self.line_number >= self.offset
-            && self.line_number <= self.request_end
     }
 
     fn finish_line(&mut self) -> bool {
-        self.total_lines = self.line_number;
-        if self.line_number > self.request_end {
-            self.reset_line();
-            return self.total_is_known;
+        let skip = self.skip_chars();
+        let length = self.current_chars - usize::from(self.current_ends_with_cr);
+        if skip > 0 && skip >= length {
+            self.invalid_character = true;
+            return false;
         }
-        if self.line_number >= self.offset && !self.storage_saturated {
-            if self.current_ends_with_cr && self.current_chars <= MAX_LINE_CHARS {
-                self.current_prefix.pop();
-            }
-            let total_chars = self
-                .current_chars
-                .saturating_sub(usize::from(self.current_ends_with_cr));
-            let content = if total_chars <= MAX_LINE_CHARS {
-                std::mem::take(&mut self.current_prefix)
-            } else {
-                format!(
-                    "{}... [line truncated: {total_chars} chars total]",
-                    self.current_prefix
-                )
-            };
-            let rendered = format!("{}\t{content}", self.line_number);
-            // o200k is a byte-level tokenizer. While all rendered bytes fit,
-            // the conservative per-line count is also guaranteed to fit.
-            self.body_bytes = self
-                .body_bytes
-                .saturating_add(rendered.len())
-                .saturating_add(usize::from(!self.rendered.is_empty()));
-            let over_budget = self.body_bytes > self.budget && {
-                let counter = self.body_tokens.get_or_insert_with(|| {
-                    let mut counter = LineTokenCounter::default();
-                    for previous in &self.rendered {
-                        counter.push(previous);
-                    }
-                    counter
-                });
-                counter.push(&rendered) > self.budget
-            };
-            self.rendered.push(rendered);
-            if over_budget {
-                self.storage_saturated = true;
-                if !self.total_is_known {
-                    self.reset_line();
-                    return false;
+        let available = length - skip;
+        if available > MAX_LINE_CHARS {
+            self.page.next_character = Some(skip + MAX_LINE_CHARS + 1);
+        } else if self.current_ends_with_cr && available < MAX_LINE_CHARS {
+            self.current_prefix.pop();
+        }
+        let rendered = format!("{}\t{}", self.line_number, self.current_prefix);
+        // o200k is byte-based. Only initialize the tokenizer if bytes alone
+        // can no longer prove the assembled body fits.
+        self.body_bytes = self
+            .body_bytes
+            .saturating_add(rendered.len())
+            .saturating_add(usize::from(!self.page.lines.is_empty()));
+        let over_budget = self.body_bytes > self.budget && {
+            let counter = self.body_tokens.get_or_insert_with(|| {
+                let mut counter = LineTokenCounter::default();
+                for previous in &self.page.lines {
+                    counter.push(previous);
                 }
-            }
-        }
-        self.reset_line();
-        true
-    }
-
-    fn reset_line(&mut self) {
-        self.line_number = self.line_number.saturating_add(1);
+                counter
+            });
+            counter.push(&rendered) > self.budget
+        };
+        self.page.lines.push(rendered);
+        self.line_number += 1;
         self.current_prefix.clear();
         self.current_chars = 0;
         self.current_ends_with_cr = false;
+        !over_budget
+            && self.page.next_character.is_none()
+            && self.page.lines.len() < self.page.window.limit.unwrap_or(UNBOUNDED_LINE_LIMIT)
     }
 
-    fn finish_eof(&mut self) {
-        if self.last_was_newline || self.decoded_any || self.current_chars > 0 {
-            let _ = self.finish_line();
-        }
-    }
-
-    fn into_response(
-        mut self,
-        transcoding_note: Option<String>,
-        budget: TokenBudget,
-    ) -> ToolResponse {
-        if self.total_lines < self.offset {
-            let noun = if self.total_lines == 1 {
-                "line"
-            } else {
-                "lines"
-            };
-            return ToolResponse::text(format!(
-                "Warning: the file has only {} {noun}, but offset={} was requested.",
-                self.total_lines, self.offset,
-            ));
-        }
-
-        loop {
-            let shown = self.rendered.len();
-            if shown == 0 && (self.stopped_early || self.storage_saturated) {
-                return ToolResponse::error(format!(
-                    "{}={} is too small to return the required continuation note. Increase it and retry.",
-                    budget.variable, budget.value
+    fn finish(mut self, exhausted: bool) -> Result<TextPage, TextIssue> {
+        if exhausted {
+            if self.line_number != self.page.total_lines {
+                return Err(TextIssue::Error(
+                    "The file changed while it was being read. Retry.".to_string(),
                 ));
             }
-            let last = self.offset.saturating_add(shown.saturating_sub(1));
-            let truncated = self.stopped_early
-                || self.storage_saturated
-                || (shown > 0 && last < self.total_lines);
-            let notes = read_notes(
-                transcoding_note.as_deref(),
-                truncated,
-                self.offset,
-                shown,
-                self.total_lines,
-                self.total_is_known,
-            );
-            let output = assemble_text(&self.rendered, &notes);
-            if output.len() <= budget.value || estimate_tokens(&output) <= budget.value {
-                return ToolResponse::text(output);
-            }
-            if self.rendered.pop().is_none() {
-                return ToolResponse::error(format!(
-                    "{}={} is too small to return the required continuation note. Increase it and retry.",
-                    budget.variable, budget.value
-                ));
-            }
-            self.storage_saturated = true;
+            // A final LF creates an empty last line, including when offset
+            // skips directly to that line.
+            self.finish_line();
         }
-    }
-}
-
-fn read_notes(
-    transcoding_note: Option<&str>,
-    truncated: bool,
-    offset: usize,
-    shown: usize,
-    total: usize,
-    total_is_known: bool,
-) -> Vec<String> {
-    let mut notes = Vec::new();
-    if let Some(note) = transcoding_note {
-        notes.push(note.to_string());
-    }
-    if shown > 0 {
-        let last = offset + shown - 1;
-        let span = line_span(offset, last);
-        if truncated {
-            if total_is_known {
-                notes.push(format!(
-                    "(Partial: {span} of {total} shown. Continue with offset={}.)",
-                    last + 1
-                ));
-            } else {
-                notes.push(format!(
-                    "(Partial: {span} shown. Continue with offset={}.)",
-                    last + 1
-                ));
-            }
-        } else {
-            notes.push(format!(
-                "(Complete: reached end of file; {span} of {total} shown.)"
-            ));
+        if self.invalid_character {
+            return Err(TextIssue::Error(format!(
+                "Invalid character value: {}. Position exceeds the length of line {}.",
+                self.page.window.character.unwrap_or(1),
+                self.page.window.offset
+            )));
         }
+        debug_assert!(!self.page.lines.is_empty());
+        Ok(self.page)
     }
-    notes
 }
 
 fn line_span(first: usize, last: usize) -> String {
@@ -391,7 +429,7 @@ fn line_span(first: usize, last: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::read_text_file;
+    use super::{TextWindow, read_text_file};
     use crate::ToolContent;
     use crate::budget::TokenBudget;
     use std::fs;
@@ -408,8 +446,7 @@ mod tests {
         let response = read_text_file(
             &path,
             "budget.txt",
-            None,
-            None,
+            TextWindow::new(None, None, None),
             None,
             None,
             TokenBudget {
@@ -439,8 +476,7 @@ mod tests {
         let response = read_text_file(
             &path,
             "tiny-budget.txt",
-            None,
-            None,
+            TextWindow::new(None, None, None),
             None,
             None,
             TokenBudget {

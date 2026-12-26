@@ -89,6 +89,7 @@ fn emit_build_id() {
         "TARGET",
         "PROFILE",
         "CARGO_FEATURE_PDF",
+        "CARGO_FEATURE_OFFICE",
         DISTRIBUTION_ENV,
     ] {
         hasher.update(name.as_bytes());

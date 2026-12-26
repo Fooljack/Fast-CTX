@@ -43,6 +43,12 @@ enum Command {
         #[arg(long, hide = true)]
         enable_edit: bool,
     },
+    /// Run an optional shared FastCtx control center in the foreground.
+    SharedHost {
+        /// Exit after this many idle milliseconds when no clients, hosts or jobs remain (default 600000).
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        idle_timeout_ms: Option<u64>,
+    },
     /// Force the full-screen control terminal.
     Ui,
     /// Preview and apply the ChatGPT/Codex integration.
@@ -73,6 +79,8 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         codex_home: Option<PathBuf>,
     },
+    /// Print sanitized JSON for a new session's provider class and token budgets.
+    Diagnostics,
     /// Set the TUI language.
     Lang {
         /// One of the 17 supported language codes.
@@ -181,6 +189,10 @@ async fn run_cli(cli: Cli) -> Result<ExitCode, String> {
             enable_shell,
             enable_edit: _,
         }) => run_server_with_options(ServerOptions { enable_shell }).await,
+        Some(Command::SharedHost { idle_timeout_ms }) => {
+            crate::runtime::run_host_entry(idle_timeout_ms, None).await?;
+            Ok(ExitCode::SUCCESS)
+        }
         Some(Command::Ui) => {
             require_tty()?;
             let paths = ControlPaths::discover()?;
@@ -193,6 +205,11 @@ async fn run_cli(cli: Cli) -> Result<ExitCode, String> {
         }) => run_apply(codex_home, tier, yes),
         Some(Command::Unapply { codex_home, yes }) => run_unapply(codex_home, yes),
         Some(Command::Status { codex_home }) => run_status(codex_home),
+        Some(Command::Diagnostics) => {
+            let session = crate::session::SessionContext::capture()?;
+            println!("{}", session.diagnostics()?);
+            Ok(ExitCode::SUCCESS)
+        }
         Some(Command::Lang { code }) => run_lang(&code),
         Some(Command::Jobs { command }) => run_jobs(command),
         #[cfg(unix)]
@@ -247,6 +264,7 @@ fn is_internal_command(command: &Option<Command>) -> bool {
             Command::JobHost
                 | Command::RuntimeBootstrap
                 | Command::RuntimeHost { .. }
+                | Command::Diagnostics
                 | Command::ValidateConfig { .. }
                 | Command::UpdateHelper { .. }
         )
@@ -378,17 +396,34 @@ pub async fn run_server() -> Result<ExitCode, String> {
 
 /// Starts the single server with the requested optional tool groups.
 pub async fn run_server_with_options(options: ServerOptions) -> Result<ExitCode, String> {
+    let start = std::time::Instant::now();
     let environment = crate::runtime::capture_proxy_environment()?;
+    let diagnostics = crate::runtime::diagnostics_enabled(&environment);
     let parent = crate::process_identity::parent_identity_from_environment()?;
-    match crate::runtime::connect_or_start(options, &environment).await {
-        Ok(stream) => return crate::runtime::forward_stdio(stream, parent).await,
-        Err(error) => eprintln!(
-            "fastctx: control center unavailable ({error}); falling back to a full standalone MCP server."
-        ),
-    }
+    let fallback =
+        match crate::runtime::connect_or_start(options, &environment, parent.clone().flatten())
+            .await
+        {
+            Ok(stream) => {
+                if diagnostics {
+                    eprintln!(
+                        "fastctx: mode=shared startup_ms={}",
+                        start.elapsed().as_millis()
+                    );
+                }
+                return crate::runtime::forward_stdio(stream, options, environment, parent).await;
+            }
+            Err(error) => error,
+        };
     let session = crate::session::SessionContext::from_environment(environment)?;
     let executor = load_search_executor(&session.control_paths)?;
     let stdin = crate::stdio_transport::DetachedStdin::start()?;
+    if diagnostics {
+        eprintln!(
+            "fastctx: mode=standalone startup_ms={} control center unavailable ({fallback}); falling back to a full standalone MCP server.",
+            start.elapsed().as_millis()
+        );
+    }
     run_server_with_io_and_executor(
         options,
         parent,
@@ -824,6 +859,21 @@ mod tests {
     use crate::stdio_transport::DetachedStdin;
     use std::io::{Cursor, Read};
     use std::time::Duration;
+
+    #[test]
+    fn foreground_shared_host_accepts_only_positive_idle_timeouts() {
+        use clap::Parser;
+        let parse = |timeout| {
+            super::Cli::try_parse_from(["fastctx", "shared-host", "--idle-timeout-ms", timeout])
+        };
+        assert!(matches!(
+            parse("250").unwrap().command,
+            Some(super::Command::SharedHost {
+                idle_timeout_ms: Some(250)
+            })
+        ));
+        assert!(parse("0").is_err());
+    }
 
     #[test]
     fn persisted_search_parallelism_builds_the_production_executor_for_auto_and_boundaries() {

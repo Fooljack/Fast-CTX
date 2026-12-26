@@ -149,15 +149,117 @@ fn unavailable_control_center_falls_back_before_stdin_is_consumed_and_reports_it
     #[cfg(unix)]
     command.env("XDG_RUNTIME_DIR", blocked_runtime.path());
 
+    command.env("FASTCTX_RUNTIME_DIAGNOSTICS", "1");
     let mut session = McpSession::start(command);
     let response = session.call("glob", serde_json::json!({"pattern": "**/*.txt"}));
     assert!(mcp_text(&response).contains("visible.txt"), "{response}");
     let (_, stderr) = session.kill_proxy_with_stderr();
     assert!(
-        stderr.contains("falling back to a full standalone MCP server"),
+        stderr.contains("mode=standalone startup_ms=")
+            && stderr.contains("falling back to a full standalone MCP server"),
         "{stderr}"
     );
     assert!(host_start_pids(&event_log).is_empty());
+}
+
+#[test]
+fn foreground_shared_host_serves_multiple_proxies_and_diagnostics_are_opt_in() {
+    let _serial = runtime_guard();
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let events = temp.path().join("runtime-events.log");
+    let mut host = runtime_command(&home, &workspace, &events)
+        .args(["shared-host", "--idle-timeout-ms", "1500"])
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert_eq!(
+        wait_for_host_starts(&events, 1, PROCESS_DEADLINE),
+        vec![host.id()]
+    );
+    let mut verbose = server_command(&home, &workspace, &events);
+    verbose.env("FASTCTX_RUNTIME_DIAGNOSTICS", "1");
+    let first = McpSession::start(verbose);
+    let mut second = McpSession::start(server_command(&home, &workspace, &events));
+    let (_, stderr) = first.kill_proxy_with_stderr();
+    assert!(stderr.contains("mode=shared startup_ms="), "{stderr}");
+    assert!(second.list_tools().iter().any(|tool| tool == "read"));
+    let (_, stderr) = second.kill_proxy_with_stderr();
+    assert!(!stderr.contains("startup_ms="), "{stderr}");
+    assert_eq!(host_start_pids(&events), vec![host.id()]);
+    let deadline = Instant::now() + PROCESS_DEADLINE;
+    loop {
+        if let Some(status) = host.try_wait().unwrap() {
+            assert!(status.success(), "shared host exited with {status}");
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = host.kill();
+            let _ = host.wait();
+            panic!("foreground shared host failed to exit after its idle timeout");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn shared_host_loss_recovers_in_process_when_starting_another_host_is_forbidden() {
+    let _serial = runtime_guard();
+    #[cfg(unix)]
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    #[cfg(windows)]
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("visible.txt"), "still here").unwrap();
+    let events = temp.path().join("runtime-events.log");
+    let mut host = runtime_command(&home, &workspace, &events)
+        .args(["shared-host", "--idle-timeout-ms", "5000"])
+        .env("FASTCTX_TEST_BUILD_ID", "relink")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert_eq!(
+        wait_for_host_starts(&events, 1, PROCESS_DEADLINE),
+        vec![host.id()]
+    );
+    let mut command = server_command(&home, &workspace, &events);
+    command
+        .env("FASTCTX_TEST_BUILD_ID", "relink")
+        .env("FASTCTX_RUNTIME_DIAGNOSTICS", "1");
+    let mut session = McpSession::start(command);
+    // This foreground host owns an instance lock, but no proxy has needed a startup lock.
+    // A directory at that path makes the new bootstrap impossible on Windows and Unix.
+    let startup = walkdir::WalkDir::new(&home)
+        .into_iter()
+        .filter_map(Result::ok)
+        .find_map(|entry| {
+            let id = entry.file_name().to_str()?.strip_suffix(".instance.lock")?;
+            Some(entry.path().with_file_name(format!("{id}.startup.lock")))
+        })
+        .expect("expected the foreground host's instance lock in the test home");
+    std::fs::create_dir(startup).unwrap();
+    let pending = session.begin_call(
+        "run",
+        serde_json::json!({"command": "printf ready > started && sleep 10", "login_shell": false}),
+    );
+    wait_for_text(&workspace.join("started"), "ready", PROCESS_DEADLINE);
+    host.kill().unwrap();
+    host.wait().unwrap();
+    let interrupted = await_recovery_response(&mut session, pending);
+    assert_eq!(interrupted["error"]["code"], -32603, "{interrupted}");
+    let request = session.begin_call("glob", serde_json::json!({"pattern":"*.txt"}));
+    let reply = await_recovery_response(&mut session, request);
+    assert!(mcp_text(&reply).contains("visible.txt"), "{reply}");
+    let (_, stderr) = session.kill_proxy_with_stderr();
+    assert!(
+        stderr.contains("mode=shared") && stderr.contains("inside this session"),
+        "{stderr}"
+    );
+    assert_eq!(host_start_pids(&events), vec![host.id()]);
 }
 
 #[test]
@@ -552,7 +654,7 @@ fn build_id_isolation_keeps_old_and_new_control_centers_independent() {
 }
 
 #[test]
-fn control_center_crash_rebuilds_once_without_replaying_an_inflight_request() {
+fn a_control_center_crash_keeps_the_session_alive_without_replaying_an_inflight_request() {
     let _serial = runtime_guard();
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
@@ -565,8 +667,8 @@ fn control_center_crash_rebuilds_once_without_replaying_an_inflight_request() {
         shell_quote(&normalized(&counter)),
         shell_quote(&normalized(&counter))
     );
-    let mut first = McpSession::start(server_command(&home, &workspace, &event_log));
-    first.begin_call(
+    let mut session = McpSession::start(server_command(&home, &workspace, &event_log));
+    let inflight = session.begin_call(
         "run",
         serde_json::json!({
             "command": &command_text,
@@ -575,22 +677,18 @@ fn control_center_crash_rebuilds_once_without_replaying_an_inflight_request() {
         }),
     );
     wait_for_text(&counter, "1", PROCESS_DEADLINE);
-    assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "1");
     let first_host = wait_for_host_starts(&event_log, 1, PROCESS_DEADLINE)[0];
+
     terminate_process(first_host);
     wait_for_process_exit(first_host, PROCESS_DEADLINE);
-    let (status, stderr) = first.wait_for_exit_with_stderr();
-    assert!(
-        !status.success(),
-        "proxy exited successfully after host crash"
-    );
-    assert!(
-        stderr.contains("FastCtx control-center")
-            && (stderr.contains("closed unexpectedly") || stderr.contains("connection failed")),
-        "missing explicit control-center failure: {stderr}"
-    );
 
-    let mut replacement = McpSession::start(server_command(&home, &workspace, &event_log));
+    // The host never restarts a stdio MCP server it lost, so the session has to outlive its engine.
+    let answer = await_recovery_response(&mut session, inflight);
+    let failure = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        failure.contains("control center"),
+        "an interrupted call must be closed out explicitly: {answer}"
+    );
     let hosts = wait_for_host_starts(&event_log, 2, PROCESS_DEADLINE);
     assert_ne!(hosts[0], hosts[1]);
     assert_eq!(
@@ -598,14 +696,34 @@ fn control_center_crash_rebuilds_once_without_replaying_an_inflight_request() {
         "1",
         "the proxy must not replay a completed side-effecting request"
     );
-    let healthy = replacement.call(
+    let follow_up = session.begin_call(
         "run",
         serde_json::json!({"command": "printf rebuilt", "login_shell": false}),
     );
-    assert!(mcp_text(&healthy).starts_with("rebuilt"));
+    let healthy = await_recovery_response(&mut session, follow_up);
+    assert!(mcp_text(&healthy).starts_with("rebuilt"), "{healthy}");
 
-    let _ = replacement.kill_proxy();
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "1");
+    let status = session.close();
+    assert!(status.success(), "stdin EOF must remain a clean proxy exit");
     terminate_process(hosts[1]);
+}
+
+// Bound both reads so a recovery regression fails the test instead of hanging the suite.
+fn await_recovery_response(session: &mut McpSession, id: i64) -> serde_json::Value {
+    let proxy = session.child_id();
+    std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let _ = send.send(session.await_response(id));
+        });
+        receive
+            .recv_timeout(PROCESS_DEADLINE)
+            .unwrap_or_else(|error| {
+                terminate_process(proxy);
+                panic!("proxy failed to answer request {id} after engine loss: {error}");
+            })
+    })
 }
 
 #[test]
@@ -639,6 +757,9 @@ fn live_connection_survives_idle_and_host_exits_only_after_disconnect() {
         process_is_alive(host),
         "idle time must restart when the final connection disconnects"
     );
+    #[cfg(windows)]
+    std::fs::rename(&workspace, temp.path().join("moved-workspace"))
+        .expect("the detached host must release the first workspace after the proxy exits");
     wait_for_process_exit(host, PROCESS_DEADLINE);
 }
 
@@ -790,6 +911,12 @@ fn runtime_guard() -> MutexGuard<'static, ()> {
 }
 
 fn server_command(home: &Path, cwd: &Path, event_log: &Path) -> Command {
+    let mut command = runtime_command(home, cwd, event_log);
+    command.args(["serve", "--enable-shell"]);
+    command
+}
+
+fn runtime_command(home: &Path, cwd: &Path, event_log: &Path) -> Command {
     let temp = home.join("tmp");
     let local = home.join("local-app-data");
     let runtime = home.join("runtime");
@@ -798,8 +925,8 @@ fn server_command(home: &Path, cwd: &Path, event_log: &Path) -> Command {
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_fastctx"));
     command
-        .args(["serve", "--enable-shell"])
         .current_dir(cwd)
+        .env_remove("FASTCTX_RUNTIME_DIAGNOSTICS")
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("CODEX_HOME", home.join(".codex"))

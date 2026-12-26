@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const CONTROL_POLL: Duration = Duration::from_millis(20);
 const READER_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 const WATCHDOG_IDENTITY_TIMEOUT: Duration = Duration::from_secs(1);

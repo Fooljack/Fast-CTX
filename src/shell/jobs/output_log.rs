@@ -233,10 +233,13 @@ impl OutputLogWriter {
             .metadata()
             .map(|metadata| metadata.len())
             .unwrap_or(self.indexed_position);
+        let (entries, _) = self
+            .pending_index
+            .as_chunks::<{ INDEX_ENTRY_BYTES as usize }>();
         self.durable_lines.saturating_add(
-            self.pending_index
-                .chunks_exact(INDEX_ENTRY_BYTES as usize)
-                .filter_map(LineIndexEntry::decode)
+            entries
+                .iter()
+                .filter_map(|entry| LineIndexEntry::decode(entry))
                 .take_while(|entry| entry.record_end <= log_len)
                 .count() as u64,
         )

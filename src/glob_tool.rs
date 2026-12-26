@@ -5,19 +5,23 @@ use crate::budget::{
     ErrorBudgetAdapter, ErrorClass, GLOB_TOKEN_BUDGET_ENV, error_budget_hint, tool_token_budget,
 };
 use crate::file_executor::GrepGlobExecutor;
+pub use crate::glob_filter::GlobPatterns;
+use crate::glob_filter::PathGlobFilter;
 use crate::model::ToolResponse;
 use crate::operation::{OpError, OperationCtx, RequestWorkGuard};
 use crate::path_codec::{PathRecord, ResolvedRoot, RootRequirement, resolve_search_root};
 use crate::render_plan::{LineRenderGraph, RenderPlanError};
 use crate::traversal::{TraversalFailure, TraversalLimit, collect_walk_batched};
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde::Serialize;
 use std::fs;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{io, time::SystemTime};
+use time::{OffsetDateTime, macros::format_description};
 use tokio_util::sync::CancellationToken;
 
 const DEFAULT_LIMIT: usize = 100;
@@ -48,11 +52,25 @@ pub enum SortMode {
     Modified,
 }
 
+/// Presentation used for each matched file.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum GlobOutputMode {
+    /// Return only the canonical model-facing path.
+    #[default]
+    Paths,
+    /// Return one compact JSON object with path, byte size, and UTC modification time.
+    Details,
+}
+
 /// Parameters for the glob tool.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct GlobRequest {
-    /// The glob pattern to match files against, e.g. "**/*.rs".
-    pub pattern: String,
+    /// Path patterns, e.g. ["**/*.rs", "!tests/**"]. Exclusions win. A single string is also accepted.
+    #[schemars(with = "Vec<String>")]
+    pub pattern: GlobPatterns,
+    /// "paths" (default) lists paths. "details" adds byte size and modification time in UTC as JSON lines.
+    pub output_mode: Option<GlobOutputMode>,
     /// Absolute path of the directory to search in. Omit for the session working directory. Must be a valid directory if provided.
     pub path: Option<String>,
     /// "project" respects .gitignore/.ignore, includes hidden files, excludes .git (same traversal as grep). "all" disables all filtering.
@@ -69,6 +87,7 @@ pub struct GlobRequest {
 #[derive(Debug, Eq, PartialEq)]
 struct MatchEntry {
     path: PathRecord,
+    rendered: Arc<str>,
 }
 
 #[cfg(test)]
@@ -131,7 +150,7 @@ fn glob_files_with_execution_unadapted(
         Ok(root) => root,
         Err(message) => return ToolResponse::error(message),
     };
-    let matcher = match build_matcher(&request.pattern) {
+    let matcher = match build_matcher(&request.pattern, request.output_mode.unwrap_or_default()) {
         Ok(matcher) => matcher,
         Err(message) => return ToolResponse::error(message),
     };
@@ -189,14 +208,14 @@ pub(crate) fn glob_files_cancellable(
     Ok(response)
 }
 
-fn build_matcher(pattern: &str) -> Result<GlobSet, String> {
-    let glob = GlobBuilder::new(pattern)
-        .literal_separator(true)
-        .build()
-        .map_err(|error| glob_error(&error))?;
-    let mut builder = GlobSetBuilder::new();
-    builder.add(glob);
-    builder.build().map_err(|error| glob_error(&error))
+struct Matcher {
+    patterns: PathGlobFilter,
+    output: GlobOutputMode,
+}
+
+fn build_matcher(pattern: &GlobPatterns, output: GlobOutputMode) -> Result<Matcher, String> {
+    let patterns = PathGlobFilter::compile(pattern, true).map_err(|e| glob_error(&e))?;
+    Ok(Matcher { patterns, output })
 }
 
 fn glob_error(error: &impl std::fmt::Display) -> String {
@@ -205,7 +224,7 @@ fn glob_error(error: &impl std::fmt::Display) -> String {
 
 fn collect_matches(
     root: &ResolvedRoot,
-    matcher: &GlobSet,
+    matcher: &Matcher,
     filter_mode: FilterMode,
     sort: SortMode,
     operation: &OperationCtx,
@@ -291,21 +310,28 @@ fn compare_match_entries(
 fn evaluate_match(
     root: &ResolvedRoot,
     entry: &ignore::DirEntry,
-    matcher: &GlobSet,
+    matcher: &Matcher,
     sort: SortMode,
     #[cfg(test)] collection_probe: Option<&GlobCollectionProbe>,
 ) -> Result<Option<MatchEntry>, TraversalFailure> {
     let path = entry.path();
     let preliminary = PathRecord::without_metadata(path, &root.native);
-    if !matcher.is_match(preliminary.relative_match.as_ref()) {
+    if !matcher
+        .patterns
+        .is_match(preliminary.relative_match.as_ref())
+    {
         return Ok(None);
     }
     if sort == SortMode::Path
+        && matcher.output == GlobOutputMode::Paths
         && entry
             .file_type()
             .is_some_and(|file_type| file_type.is_file())
     {
-        return Ok(Some(MatchEntry { path: preliminary }));
+        return Ok(Some(MatchEntry {
+            rendered: Arc::clone(&preliminary.display),
+            path: preliminary,
+        }));
     }
     let metadata = if entry
         .file_type()
@@ -340,10 +366,66 @@ fn evaluate_match(
             }
         }
     };
-    let record =
-        PathRecord::from_metadata(path, &root.native, &metadata, sort == SortMode::Modified)
-            .map_err(|error| TraversalFailure::from_io(path, &error))?;
-    Ok(Some(MatchEntry { path: record }))
+    let record = PathRecord::from_metadata(
+        path,
+        &root.native,
+        &metadata,
+        sort == SortMode::Modified || matcher.output == GlobOutputMode::Details,
+    )
+    .map_err(|error| TraversalFailure::from_io(path, &error))?;
+    let rendered = if matcher.output == GlobOutputMode::Details {
+        format_match_details(&record).map_err(|error| TraversalFailure::from_io(path, &error))?
+    } else {
+        Arc::clone(&record.display)
+    };
+    Ok(Some(MatchEntry {
+        path: record,
+        rendered,
+    }))
+}
+
+#[derive(Serialize)]
+struct MatchDetails<'a> {
+    path: &'a str,
+    bytes: u64,
+    modified: &'a str,
+}
+
+fn format_match_details(record: &PathRecord) -> io::Result<Arc<str>> {
+    let bytes = record
+        .traversal_len_hint
+        .ok_or_else(|| io::Error::other("glob detail metadata is missing the file size"))?;
+    let modified = record
+        .modified
+        .ok_or_else(|| io::Error::other("glob detail metadata is missing the modification time"))?;
+    let modified = format_modified_utc(modified)?;
+    serde_json::to_string(&MatchDetails {
+        path: &record.display,
+        bytes,
+        modified: &modified,
+    })
+    .map(Arc::from)
+    .map_err(|error| io::Error::other(format!("cannot serialize glob details: {error}")))
+}
+
+fn format_modified_utc(value: SystemTime) -> io::Result<String> {
+    let nanoseconds = match value.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(duration) => {
+            i128::from(duration.as_secs()) * 1_000_000_000 + i128::from(duration.subsec_nanos())
+        }
+        Err(error) => {
+            let duration = error.duration();
+            -(i128::from(duration.as_secs()) * 1_000_000_000 + i128::from(duration.subsec_nanos()))
+        }
+    };
+    OffsetDateTime::from_unix_timestamp_nanos(nanoseconds)
+        .map_err(|error| {
+            io::Error::other(format!("file modification time is out of range: {error}"))
+        })?
+        .format(format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:9]Z"
+        ))
+        .map_err(|error| io::Error::other(format!("cannot format file modification time: {error}")))
 }
 
 #[cfg(test)]
@@ -400,7 +482,7 @@ fn format_matches(
     let maximum = limit.min(total - offset);
     let lines = matches[offset..offset + maximum]
         .iter()
-        .map(|entry| Arc::clone(&entry.path.display))
+        .map(|entry| Arc::clone(&entry.rendered))
         .collect::<Vec<_>>();
     let mut graph = match LineRenderGraph::new(
         lines,
@@ -552,7 +634,10 @@ mod tests {
     fn match_entry(path: String) -> MatchEntry {
         let mut record = PathRecord::without_metadata(Path::new(&path), Path::new(""));
         record.modified = Some(SystemTime::UNIX_EPOCH);
-        MatchEntry { path: record }
+        MatchEntry {
+            rendered: Arc::clone(&record.display),
+            path: record,
+        }
     }
 
     fn glob_with_parallelism(
@@ -694,7 +779,11 @@ mod tests {
         }
         let root_input = fixture.path().to_string_lossy().into_owned();
         let root = resolve_search_root(Some(&root_input), RootRequirement::Directory).unwrap();
-        let matcher = build_matcher("*.txt").unwrap();
+        let matcher = build_matcher(
+            &super::GlobPatterns::One("*.txt".into()),
+            super::GlobOutputMode::Paths,
+        )
+        .unwrap();
         let (mut guard, operation) = RequestWorkGuard::new(
             RequestId::String(Arc::from("glob-filter-before-metadata")),
             CancellationToken::new(),
@@ -771,7 +860,8 @@ mod tests {
             let mut reconstructed = Vec::new();
             for offset in (0..oracle.len()).step_by(1_000) {
                 let request = GlobRequest {
-                    pattern: "**/*.txt".to_string(),
+                    pattern: super::GlobPatterns::One("**/*.txt".to_string()),
+                    output_mode: None,
                     path: Some(fixture.path().to_string_lossy().into_owned()),
                     filter_mode: Some(FilterMode::All),
                     sort: Some(sort),
@@ -801,7 +891,8 @@ mod tests {
             let arbitrary_offset = 113;
             let arbitrary_limit = 257;
             let arbitrary = GlobRequest {
-                pattern: "**/*.txt".to_string(),
+                pattern: super::GlobPatterns::One("**/*.txt".to_string()),
+                output_mode: None,
                 path: Some(fixture.path().to_string_lossy().into_owned()),
                 filter_mode: Some(FilterMode::All),
                 sort: Some(sort),

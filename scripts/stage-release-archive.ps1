@@ -65,7 +65,11 @@ if (-not $mapping.ContainsKey($Target)) {
 
 $entry = $mapping[$Target]
 $binaryPath = (Resolve-Path -LiteralPath $Binary -ErrorAction Stop).Path
-$destination = Join-Path $root $OutputDirectory
+$destination = if ([System.IO.Path]::IsPathRooted($OutputDirectory)) {
+    [System.IO.Path]::GetFullPath($OutputDirectory)
+} else {
+    Join-Path $root $OutputDirectory
+}
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
 $archivePath = Join-Path $destination $entry.Archive
 $stagingDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("fastctx-release-" + [Guid]::NewGuid().ToString("N"))

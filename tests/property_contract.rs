@@ -147,6 +147,69 @@ fn independent_o200k_oracle_keeps_high_entropy_outputs_below_the_budget() {
 }
 
 #[test]
+fn read_low_budget_unicode_fragments_reassemble_in_single_and_batch_mode() {
+    const BUDGET: usize = 512;
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("fragments.txt");
+    let line = "🚀字e\u{301}🐙".repeat(300);
+    write(&source, format!("skip\r\n{line}\r\nexcluded"));
+    let tokenizer = tiktoken_rs::o200k_base_singleton();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fastctx"));
+    command
+        .arg("serve")
+        .env("HOME", temp.path())
+        .env("USERPROFILE", temp.path())
+        .env("FASTCTX_TOKEN_BUDGET", BUDGET.to_string())
+        .env("FASTCTX_READ_TOKEN_BUDGET", BUDGET.to_string());
+    let mut session = McpSession::start(command);
+    for batch in [false, true] {
+        let mut input = if batch {
+            serde_json::json!({"files": [{"path": normalized(&source), "offset": 2}], "limit": 1})
+        } else {
+            serde_json::json!({"file_path": normalized(&source), "offset": 2, "limit": 1})
+        };
+        let mut actual = String::new();
+        let mut calls = 0;
+        loop {
+            calls += 1;
+            assert!(calls <= 24, "continuation did not converge");
+            let response = session.call("read", input);
+            assert_eq!(response["result"]["isError"], false, "{response}");
+            let output = mcp_text(&response);
+            assert!(tokenizer.encode_ordinary(output).len() <= BUDGET);
+            let (body, terminal) = split_terminal(output);
+            let fragment = body.lines().last().unwrap().strip_prefix("2\t").unwrap();
+            assert!(!fragment.is_empty(), "{output}");
+            actual.push_str(fragment);
+            assert!(line.starts_with(&actual), "duplicate or skipped scalar");
+            if terminal.starts_with("(Complete:") {
+                break;
+            }
+            let character = actual.chars().count() + 1;
+            if batch {
+                let json = terminal
+                    .strip_prefix("(Partial: 0 of 1 files processed. Continue with files=")
+                    .and_then(|value| value.strip_suffix(".)"))
+                    .unwrap();
+                let files: serde_json::Value = serde_json::from_str(json).unwrap();
+                assert_eq!(files[0]["character"], character);
+                assert_eq!(files[0]["offset"], 2);
+                assert_eq!(files[0]["limit"], 1);
+                input = serde_json::json!({"files": files});
+            } else {
+                assert!(terminal.ends_with(&format!(
+                    "Continue with offset=2, character={character}, limit=1.)"
+                )));
+                input = serde_json::json!({"file_path": normalized(&source), "offset": 2, "character": character, "limit": 1});
+            }
+        }
+        assert!(calls >= 2);
+        assert_eq!(actual, line);
+    }
+    assert!(session.close().success());
+}
+
+#[test]
 fn stdio_grep_and_glob_errors_obey_tiny_budgets_with_an_independent_oracle() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source.txt");
@@ -239,6 +302,7 @@ fn read_offset_pages_reassemble_without_duplicates_or_gaps_across_a_matrix() {
                 let output = text(read_file(ReadRequest {
                     file_path: Some(normalized(&path)),
                     files: None,
+                    character: None,
                     offset: Some(offset),
                     limit: Some(page_width),
                     pages: None,
@@ -262,8 +326,10 @@ fn read_offset_pages_reassemble_without_duplicates_or_gaps_across_a_matrix() {
                     assert_eq!(value, &expected[expected_number - 1], "{output}");
                     actual.push(value.clone());
                 }
+                assert_eq!(page.len(), page_width.min(total + 1 - offset));
                 offset += page.len();
-                assert_terminal_matches_more(terminal, offset <= total);
+                assert_terminal_matches_more(terminal, false);
+                assert_eq!(terminal.contains("reached end of file"), offset > total);
             }
             assert_eq!(actual, expected, "total={total}, page_width={page_width}");
         }
@@ -291,6 +357,7 @@ fn batch_read_continuation_chain_matches_independent_per_file_line_oracles() {
             .iter()
             .map(|(path, _)| BatchReadEntry {
                 path: normalized(path),
+                character: None,
                 offset: None,
                 limit: Some(page_width),
                 encoding: None,
@@ -308,6 +375,7 @@ fn batch_read_continuation_chain_matches_independent_per_file_line_oracles() {
             let output = text(read_file(ReadRequest {
                 file_path: None,
                 files: Some(pending),
+                character: None,
                 offset: None,
                 limit: None,
                 pages: None,
@@ -354,6 +422,7 @@ fn batch_read_continuation_chain_matches_independent_per_file_line_oracles() {
 
         for (path, expected) in &fixtures {
             let delivered = actual.remove(&normalized(path)).unwrap();
+            let expected = &expected[..page_width.min(expected.len())];
             assert_eq!(
                 delivered.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
                 (1..=expected.len()).collect::<Vec<_>>()
@@ -363,7 +432,7 @@ fn batch_read_continuation_chain_matches_independent_per_file_line_oracles() {
                     .into_iter()
                     .map(|(_, value)| value)
                     .collect::<Vec<_>>(),
-                *expected
+                expected
             );
         }
         assert!(actual.is_empty());
@@ -444,7 +513,8 @@ fn glob_offset_pages_reassemble_without_duplicates_or_gaps_across_a_matrix() {
         let mut actual = Vec::new();
         while offset < expected.len() {
             let output = text(glob_files(GlobRequest {
-                pattern: "**/*.dat".to_string(),
+                pattern: fastctx::glob_tool::GlobPatterns::One("**/*.dat".to_string()),
+                output_mode: None,
                 path: Some(normalized(&root)),
                 filter_mode: Some(FilterMode::All),
                 sort: Some(SortMode::Path),

@@ -1209,6 +1209,31 @@ fn a_non_tty_apply_without_yes_refuses_a_shared_limit_conflict_without_writes() 
     assert!(!temp.path().join(".fastctx").exists());
 }
 
+#[test]
+fn diagnostics_reports_actual_budgets_without_provider_identifiers() {
+    let home = tempfile::tempdir().unwrap();
+    for (provider, expected) in [("openai", 54000), ("redact-me", 9000)] {
+        std::fs::write(home.path().join("config.toml"), format!("model_provider='{provider}'\n[model_providers.redact-me]\nname='redact-me'\nbase_url='https://redact-me.invalid'\n")).unwrap();
+        let output = isolated_command(home.path())
+            .arg("diagnostics")
+            .env("CODEX_HOME", home.path())
+            .env("FASTCTX_TOKEN_BUDGET", "54000")
+            .env("FASTCTX_GLOB_TOKEN_BUDGET", "5400")
+            .env_remove("FASTCTX_READ_TOKEN_BUDGET")
+            .output()
+            .unwrap();
+        assert_success(&output);
+        let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!data.to_string().contains("redact-me"));
+        assert_eq!(data["budgets"]["read"]["effective"], expected);
+        assert_eq!(data["budgets"]["glob"]["configured_env"], 5400);
+        assert_eq!(data["guard_active"], expected == 9000);
+        if expected != 9000 {
+            assert_eq!(data["budgets"]["glob"]["effective"], 5400);
+        }
+    }
+}
+
 fn command() -> Command {
     Command::new(env!("CARGO_BIN_EXE_fastctx"))
 }

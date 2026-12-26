@@ -19,11 +19,15 @@ use std::os::windows::process::CommandExt;
 
 const TERMINATION_TIMEOUT: Duration = Duration::from_secs(5);
 
+// Keep quoted arguments below the Windows CreateProcessW limit even if quoting doubles them.
+const SCRIPT_SPAWN_THRESHOLD_BYTES: usize = 12_000;
+
 /// A spawned bash process whose kill operation covers the whole descendant tree.
 #[derive(Debug)]
 pub(crate) struct ManagedProcess {
     child: Box<dyn ChildWrapper>,
     output: Option<PipeReader>,
+    _command_script: Option<tempfile::TempPath>,
 }
 
 impl ManagedProcess {
@@ -98,12 +102,19 @@ pub(crate) fn spawn_bash(
     let mut command = crate::process_policy::noninteractive_command(bash);
     environment.configure_command(&mut command);
     if login_shell {
-        command.arg("-lc");
+        command.arg("-l");
     } else {
-        command.args(["--noprofile", "--norc", "-c"]);
+        command.args(["--noprofile", "--norc"]);
     }
+    let command_script = if command_text.len() > SCRIPT_SPAWN_THRESHOLD_BYTES {
+        let script = write_command_script(command_text)?;
+        command.arg(script_operand(&script));
+        Some(script)
+    } else {
+        command.arg("-c").arg(command_text);
+        None
+    };
     command
-        .arg(command_text)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
@@ -138,7 +149,35 @@ pub(crate) fn spawn_bash(
     Ok(ManagedProcess {
         child,
         output: Some(reader),
+        _command_script: command_script,
     })
+}
+
+/// Writes over-threshold command text to a private temp script deleted when dropped.
+fn write_command_script(command_text: &str) -> std::io::Result<tempfile::TempPath> {
+    use std::io::Write;
+
+    let mut script = tempfile::Builder::new()
+        .prefix("fastctx-command-")
+        .suffix(".sh")
+        .tempfile()?;
+    script.write_all(command_text.as_bytes())?;
+    script.flush()?;
+    Ok(script.into_temp_path())
+}
+
+/// Renders the script path as the bash operand.
+fn script_operand(script: &tempfile::TempPath) -> std::ffi::OsString {
+    #[cfg(windows)]
+    {
+        // The msys argument layer passes a native absolute path through cleanly only in
+        // forward-slash form; backslashes are exposed to POSIX escaping rules.
+        std::ffi::OsString::from(script.to_string_lossy().replace('\\', "/"))
+    }
+    #[cfg(not(windows))]
+    {
+        script.as_os_str().to_os_string()
+    }
 }
 
 /// Owns a Windows Job Object whose process tree dies even if the supervising process is killed.
@@ -428,6 +467,45 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::select_utf8_locale;
+
+    #[test]
+    fn long_script_preserves_arguments_status_and_cleanup() {
+        use std::io::Read;
+        let bash = crate::shell::bash::probe_bash().unwrap();
+        let environment = crate::session::SessionEnvironment::capture().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("中文 path");
+        std::fs::create_dir(&cwd).unwrap();
+        for login in [true, false] {
+            let command = format!(
+                "# {}\nprintf '%s' \"中文 '$((6*7))' ok\"\nexit 17",
+                "x".repeat(40_000)
+            );
+            let mut child =
+                super::spawn_bash(&bash, &command, &cwd, login, &environment, "C.UTF-8").unwrap();
+            let path = child._command_script.as_ref().unwrap().to_path_buf();
+            assert!(path.exists());
+            let mut out = String::new();
+            child.take_output().read_to_string(&mut out).unwrap();
+            assert_eq!(super::exit_code(child.child.wait().unwrap()), 17);
+            assert!(out.ends_with("中文 '42' ok"), "{out}");
+            drop(child);
+            assert!(!path.exists());
+        }
+        let mut child = super::spawn_bash(
+            &bash,
+            &format!("# {}\nsleep 20", "x".repeat(40_000)),
+            &cwd,
+            false,
+            &environment,
+            "C.UTF-8",
+        )
+        .unwrap();
+        let path = child._command_script.as_ref().unwrap().to_path_buf();
+        child.terminate_tree().unwrap();
+        drop(child);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn locale_selection_prefers_c_utf8_and_has_the_frozen_fallback() {

@@ -8,6 +8,7 @@ fn request(path: &std::path::Path) -> ReadRequest {
     ReadRequest {
         file_path: Some(normalized(path)),
         files: None,
+        character: None,
         offset: None,
         limit: None,
         pages: None,

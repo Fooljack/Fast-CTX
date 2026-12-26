@@ -302,13 +302,20 @@ impl<R> RequestSpecShared<R> {
         generation: u64,
         permit: BurstPermit,
     ) -> Option<RunningLease<R>> {
-        let runner_id = self
-            .next_runner_id
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                current.checked_add(1)
-            })
-            .ok()?
-            .checked_add(1)?;
+        // Do not wrap a live runner ID. Use the same CAS on Rust 1.88 and newer.
+        let mut current = self.next_runner_id.load(Ordering::Acquire);
+        let runner_id = loop {
+            let next = current.checked_add(1)?;
+            match self.next_runner_id.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break next,
+                Err(observed) => current = observed,
+            }
+        };
         let mut lease = RunningLease::new(Arc::clone(self), generation, runner_id, permit);
         let mut state = self.state.lock();
         if !state.accepting || state.generation != generation {

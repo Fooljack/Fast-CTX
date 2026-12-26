@@ -929,11 +929,11 @@ fn decode_utf32_chunk(
         *carry = bytes.split_off(complete_len);
     }
     let mut output = String::with_capacity(complete_len);
-    for raw in bytes[..complete_len].chunks_exact(4) {
+    for &raw in bytes[..complete_len].as_chunks::<4>().0 {
         let unit = if little_endian {
-            u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])
+            u32::from_le_bytes(raw)
         } else {
-            u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]])
+            u32::from_be_bytes(raw)
         };
         let Some(character) = char::from_u32(unit) else {
             return Err(DecodeFailure::Malformed);
@@ -1007,11 +1007,11 @@ fn decode_utf32_bytes(bytes: &[u8], little_endian: bool) -> Option<String> {
         return None;
     }
     let mut output = String::with_capacity(bytes.len());
-    for raw in bytes.chunks_exact(4) {
+    for &raw in bytes.as_chunks::<4>().0 {
         let unit = if little_endian {
-            u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])
+            u32::from_le_bytes(raw)
         } else {
-            u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]])
+            u32::from_be_bytes(raw)
         };
         output.push(char::from_u32(unit)?);
     }

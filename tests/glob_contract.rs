@@ -5,12 +5,45 @@ use fastctx::glob_tool::{FilterMode, GlobRequest, SortMode};
 
 fn request(path: &std::path::Path, pattern: &str) -> GlobRequest {
     GlobRequest {
-        pattern: pattern.to_string(),
+        pattern: fastctx::glob_tool::GlobPatterns::One(pattern.to_string()),
+        output_mode: None,
         path: Some(normalized(path)),
         filter_mode: None,
         sort: None,
         offset: None,
         limit: None,
+    }
+}
+
+#[test]
+fn exclusions_override_inclusions_and_details_keep_project_filters() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    write(&path.join(".git/config.txt"), b"private");
+    write(&path.join(".gitignore"), b"ignored.txt\n");
+    for name in ["ignored.txt", "skip.txt", "src/kept.txt"] {
+        write(&path.join(name), b"123");
+    }
+    let request = |pattern: serde_json::Value| -> GlobRequest {
+        serde_json::from_value(serde_json::json!({
+            "path":normalized(path), "pattern":pattern, "output_mode":"details"
+        }))
+        .unwrap()
+    };
+    for patterns in [
+        serde_json::json!(["!skip.*", "**/*.txt", "skip.txt"]),
+        serde_json::json!(["!.gitignore", "!skip.*"]),
+    ] {
+        let result = text(glob_files(request(patterns)));
+        assert!(result.contains("all 1 file shown"), "{result}");
+        let details: serde_json::Value =
+            serde_json::from_str(result.lines().next().unwrap()).unwrap();
+        assert_eq!(details["path"], normalized(&path.join("src/kept.txt")));
+        assert_eq!(details["bytes"], 3);
+        assert!(details["modified"].as_str().unwrap().ends_with('Z'));
+    }
+    for invalid in [serde_json::json!([]), serde_json::json!("!")] {
+        assert!(error_text(glob_files(request(invalid))).starts_with("Invalid glob pattern"));
     }
 }
 

@@ -1,5 +1,6 @@
 //! Request-ordered text batching with one shared token budget and exact continuations.
 
+use super::text_file::{TextIssue, TextPage, TextWindow};
 use super::{BatchReadEntry, ReadRequest, image_file, pdf, text_file};
 use crate::binary::detect_binary_type;
 use crate::budget::{
@@ -22,6 +23,8 @@ struct ContinuationEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     offset: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    character: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     limit: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     encoding: Option<String>,
@@ -33,12 +36,12 @@ struct PreparedEntry {
 }
 
 enum PreparedOutcome {
-    Content(text_file::BatchTextContent),
+    Content(TextPage),
     Message(String),
 }
 
 pub(super) fn read_text_files(mut request: ReadRequest) -> ToolResponse {
-    let entries = request
+    let mut entries = request
         .files
         .take()
         .expect("batch shape was validated by read_file");
@@ -50,7 +53,7 @@ pub(super) fn read_text_files(mut request: ReadRequest) -> ToolResponse {
     }
     for (parameter, present) in [
         ("offset", request.offset.is_some()),
-        ("limit", request.limit.is_some()),
+        ("character", request.character.is_some()),
         ("encoding", request.encoding.is_some()),
     ] {
         if present {
@@ -70,6 +73,12 @@ pub(super) fn read_text_files(mut request: ReadRequest) -> ToolResponse {
             ));
         }
     }
+    if request.limit == Some(0) {
+        return ToolResponse::error("Invalid limit value: 0. Expected an integer >= 1.");
+    }
+    for entry in &mut entries {
+        entry.limit = entry.limit.or(request.limit);
+    }
     if let Err(error) = validate_entries(&entries) {
         return ToolResponse::error(error);
     }
@@ -82,12 +91,7 @@ pub(super) fn read_text_files(mut request: ReadRequest) -> ToolResponse {
 
 fn validate_entries(entries: &[BatchReadEntry]) -> Result<(), String> {
     for entry in entries {
-        if entry.offset == Some(0) {
-            return Err("Invalid offset value: 0. Expected an integer >= 1.".to_string());
-        }
-        if entry.limit == Some(0) {
-            return Err("Invalid limit value: 0. Expected an integer >= 1.".to_string());
-        }
+        TextWindow::new(entry.offset, entry.limit, entry.character).validate()?;
         if let Some(encoding) = entry.encoding.as_deref()
             && let Err(rejection) = canonical_encoding_label(encoding)
         {
@@ -122,8 +126,8 @@ fn pack_entries(entries: Vec<BatchReadEntry>, budget: TokenBudget) -> ToolRespon
                 packed.push(&segment);
                 progress = proposed;
             }
-            PreparedOutcome::Content(content) => {
-                let shown = largest_fitting_prefix(
+            PreparedOutcome::Content(mut content) => {
+                let mut shown = largest_fitting_prefix(
                     &mut packed,
                     &prepared.path,
                     entry,
@@ -134,16 +138,24 @@ fn pack_entries(entries: Vec<BatchReadEntry>, budget: TokenBudget) -> ToolRespon
                     budget.value,
                 );
                 if shown == 0 {
-                    if packed.body.is_empty() {
+                    if !packed.body.is_empty() {
+                        break;
+                    }
+                    if !content.fit_first_fragment(|page| {
+                        let mut proposed = progress.clone();
+                        proposed[index] = progress_after(entry, page, 1);
+                        let segment = content_segment(&prepared.path, page, 1);
+                        packed.fits(&segment, &proposed, total, budget.value)
+                    }) {
                         return budget_too_small(budget);
                     }
-                    break;
+                    shown = 1;
                 }
                 let proposed = progress_after(entry, &content, shown);
                 let segment = content_segment(&prepared.path, &content, shown);
                 progress[index] = proposed;
                 packed.push(&segment);
-                if shown < content.lines.len() || !content.slice_complete {
+                if progress[index].is_some() {
                     break;
                 }
             }
@@ -226,17 +238,18 @@ fn prepare_entry(entry: &BatchReadEntry, collection_budget: usize) -> PreparedEn
             ),
         };
     }
-    let outcome = match text_file::read_batch_text_file(
+    let outcome = match text_file::read_text_page(
         &path,
         &path_display,
-        entry.offset,
-        entry.limit,
+        TextWindow::new(entry.offset, entry.limit, entry.character),
         entry.encoding.as_deref(),
         detect_binary_type(&prefix),
         collection_budget,
     ) {
         Ok(content) => PreparedOutcome::Content(content),
-        Err(message) => PreparedOutcome::Message(message),
+        Err(TextIssue::Warning(message) | TextIssue::Error(message)) => {
+            PreparedOutcome::Message(message)
+        }
     };
     PreparedEntry {
         path: path_display,
@@ -249,7 +262,7 @@ fn largest_fitting_prefix(
     packed: &mut PackedText,
     path: &str,
     entry: &BatchReadEntry,
-    content: &text_file::BatchTextContent,
+    content: &TextPage,
     progress: &[Option<ContinuationEntry>],
     index: usize,
     total: usize,
@@ -292,33 +305,29 @@ fn largest_fitting_prefix(
 
 fn progress_after(
     entry: &BatchReadEntry,
-    content: &text_file::BatchTextContent,
+    content: &TextPage,
     shown: usize,
 ) -> Option<ContinuationEntry> {
-    let last = content.first.saturating_add(shown.saturating_sub(1));
-    if last >= content.total_lines {
-        return None;
-    }
+    let next = content.continuation(shown)?;
     Some(ContinuationEntry {
         path: continuation_path(&entry.path),
-        offset: Some(last.saturating_add(1)),
-        limit: entry
-            .limit
-            .and_then(|limit| limit.checked_sub(shown))
-            .filter(|remaining| *remaining > 0),
+        offset: Some(next.offset),
+        character: next.character,
+        limit: next.limit,
         encoding: entry.encoding.clone(),
     })
 }
 
-fn content_segment(path: &str, content: &text_file::BatchTextContent, shown: usize) -> String {
-    let last = content.first.saturating_add(shown.saturating_sub(1));
+fn content_segment(path: &str, content: &TextPage, shown: usize) -> String {
+    let first = content.window.offset;
+    let last = first.saturating_add(shown.saturating_sub(1));
     let header = if content.total_is_known {
         format!(
-            "=== {path} (lines {}-{last} of {}) ===",
-            content.first, content.total_lines
+            "=== {path} (lines {first}-{last} of {}) ===",
+            content.total_lines
         )
     } else {
-        format!("=== {path} (lines {}-{last}) ===", content.first)
+        format!("=== {path} (lines {first}-{last}) ===")
     };
     let mut segment = header;
     if let Some(note) = &content.transcoding_note {
@@ -405,6 +414,7 @@ impl ContinuationEntry {
         Self {
             path: continuation_path(&entry.path),
             offset: entry.offset,
+            character: entry.character,
             limit: entry.limit,
             encoding: entry.encoding.clone(),
         }

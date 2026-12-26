@@ -378,7 +378,7 @@ fn foreground_output_over_eight_mib_runs_to_natural_exit_and_reports_true_line_c
     let response = session.call(
         "run",
         serde_json::json!({
-            "command": "printf -v payload '%01000d' 0; for i in {1..9000}; do printf '%s\\n' \"$payload\"; done; exit 23",
+            "command": "echo FIRST; printf -v payload '%01000d' 0; for i in {1..8998}; do printf '%s\\n' \"$payload\"; done; echo FINAL; exit 23",
             "timeout_ms": 120000,
             "login_shell": false
         }),
@@ -390,6 +390,10 @@ fn foreground_output_over_eight_mib_runs_to_natural_exit_and_reports_true_line_c
         "ring loss must be explicit: {text}"
     );
     assert!(text.contains(" of 9000 lines; exited 23."), "{text}");
+    assert!(
+        text.contains("FIRST") && text.contains("FINAL") && text.contains("content bytes"),
+        "{text}"
+    );
     assert!(text.contains("0000"), "{text}");
     assert_no_shell_artifacts(temp.path());
     assert!(session.close().success());
