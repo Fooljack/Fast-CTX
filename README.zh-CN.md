@@ -9,9 +9,11 @@
 
 ## Claude Code、Codex 与 CC Switch 的 Windows 一键安装
 
-### Windows x64 0.3.4 · 断线恢复、长命令与 Office 读取
+### Windows x64 0.3.4 R2 · 断线恢复、长命令与 Office 读取
 
-**[下载 Windows ZIP](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.4/fastctx-x86_64-pc-windows-msvc.zip)** · [安装与升级说明](./docs/install-windows-release.md) · [校验值](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.4/SHA256SUMS)
+R2 更新了 Office 解析库和 PDF 接口库。首版 0.3.4 用户可直接更新，程序版本号保持 0.3.4，请按 [EXE 校验值](./checksums/SHA256SUMS) 区分版本。
+
+**[下载 Windows ZIP](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.4-r2/fastctx-x86_64-pc-windows-msvc.zip)** · [安装与升级说明](./docs/install-windows-release.md) · [校验值](https://github.com/Fooljack/Fast-CTX/releases/download/windows-0.3.4-r2/SHA256SUMS)
 
 安装 Git for Windows，退出使用旧版 FastCtx 的客户端，将 ZIP 完整解压到空文件夹。
 只用 Codex 和可选的 CC Switch 时，在解压文件夹打开 PowerShell，运行一条命令即可。
@@ -52,7 +54,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap
 
 引导脚本会跟随 GitHub 的最新稳定 Release 下载重定向，只从构造出的 GitHub HTTPS
 地址下载 Windows ZIP 与 Release 级 `SHA256SUMS`，校验归档后调用包内安装器；它不调用
-受限流影响的 GitHub API。需要固定复现时传 `-Tag windows-0.3.4`，而不是跟随 `latest`。
+受限流影响的 GitHub API。需要固定复现时传 `-Tag windows-0.3.4-r2`，而不是跟随 `latest`。
 
 手动安装时，从同一个 GitHub Release 下载
 `fastctx-x86_64-pc-windows-msvc.zip` 与 Release 级 `SHA256SUMS`。校验归档、解压，

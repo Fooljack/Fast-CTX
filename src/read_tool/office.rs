@@ -169,7 +169,10 @@ fn attribute(element: &BytesStart<'_>, key: &[u8]) -> Result<String, String> {
         let name = attr.key.as_ref();
         // A presentation slide has both a numeric id and a namespaced relationship id.
         if name == key || (key == b"r:id" && name.ends_with(b":id")) {
-            return Ok(attr.unescape_value().map_err(xml_error)?.into_owned());
+            return Ok(attr
+                .normalized_value(quick_xml::XmlVersion::Explicit1_0)
+                .map_err(xml_error)?
+                .into_owned());
         }
     }
     Ok(String::new())
@@ -213,13 +216,34 @@ fn walk(
                 handle(Token::End(element.local_name().as_ref()))?;
             }
             Event::Text(value) => {
-                let value = value.unescape().map_err(xml_error)?;
+                let value = value.xml10_content().map_err(xml_error)?;
                 if depth == 0 && !value.trim().is_empty() {
                     return Err(xml_error("text outside root element"));
                 }
                 handle(Token::Text(&value))?;
             }
-            Event::CData(value) => handle(Token::Text(&value.decode().map_err(xml_error)?))?,
+            Event::GeneralRef(reference) => {
+                if depth == 0 {
+                    return Err(xml_error("reference outside root element"));
+                }
+                // OOXML may contain numeric references and the five XML entities.
+                // No DTD or custom entity can contribute text.
+                let mut utf8 = [0; 4];
+                let text = match reference.resolve_char_ref().map_err(xml_error)? {
+                    Some(ch) => ch.encode_utf8(&mut utf8),
+                    None => quick_xml::escape::resolve_xml_entity(
+                        &reference.decode().map_err(xml_error)?,
+                    )
+                    .ok_or_else(|| xml_error("unknown entity"))?,
+                };
+                handle(Token::Text(text))?;
+            }
+            Event::CData(value) => {
+                if depth == 0 {
+                    return Err(xml_error("CDATA outside root element"));
+                }
+                handle(Token::Text(&value.xml10_content().map_err(xml_error)?))?;
+            }
             Event::DocType(_) => return Err(xml_error("DOCTYPE is not supported")),
             Event::Eof if seen_root && depth == 0 => return Ok(()),
             Event::Eof => return Err(xml_error("missing or incomplete root element")),

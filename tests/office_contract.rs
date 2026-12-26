@@ -29,7 +29,7 @@ fn docx_keeps_chinese_runs_breaks_and_table_columns_with_line_paging() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("正文.DOCX");
     let document = r#"<w:document xmlns:w="urn:word"><w:body>
-        <w:p><w:r><w:t>中文 &amp; </w:t></w:r><w:r><w:t>Rust</w:t><w:tab/><w:t>工具</w:t>
+        <w:p><w:r><w:t>中&#25991; &amp; &#x1F680;</w:t></w:r><w:r><w:t>Rust</w:t><w:tab/><w:t>工具</w:t>
         <w:br/><w:t><![CDATA[<next>]]></w:t></w:r></w:p>
         <w:tbl><w:tr>
         <w:tc><w:p><w:r><w:t>甲</w:t></w:r></w:p></w:tc>
@@ -44,7 +44,7 @@ fn docx_keeps_chinese_runs_breaks_and_table_columns_with_line_paging() {
     );
     let output = text(read_file(request(&path)));
     assert!(
-        output.contains("1\t中文 & Rust\t工具\n2\t<next>\n3\t甲\t乙"),
+        output.contains("1\t中文 & 🚀Rust\t工具\n2\t<next>\n3\t甲\t乙"),
         "{output}"
     );
     assert!(!output.contains("ignored"));
@@ -221,6 +221,9 @@ fn invalid_archives_and_malformed_or_unbounded_xml_are_explicit_errors() {
         "<document><p><t>truncated",
         "<document><p></document>",
         "<!DOCTYPE document><document/>",
+        "<document><t>&unknown;</t></document>",
+        "<document/>&amp;",
+        "<![CDATA[unexpected]]><document/>",
         "<wrong/>",
     ] {
         package(&path, &[("word/document.xml", xml)]);

@@ -1,10 +1,10 @@
-name: Windows 0.3.4 maintenance release
+name: Windows 0.3.4 R2 maintenance release
 
 # Publish the checked-in, path-remapped Windows build without rebuilding any
 # platform or changing the original v0.3.1 release or its assets.
 on:
   push:
-    tags: ['windows-0.3.4']
+    tags: ['windows-0.3.4-r2']
 
 permissions:
   contents: read
@@ -63,14 +63,16 @@ jobs:
           set -euo pipefail
           (cd release && sha256sum --check SHA256SUMS)
           cat > "$RUNNER_TEMP/notes.md" <<'EOF'
-          ## Windows x64 · FastCtx 0.3.4
+          ## Windows x64 · FastCtx 0.3.4 R2
+
+          R2 更新 Office 解析库 quick-xml 至 0.41.0，升级 PDF 接口库并移除 chrono。已安装首版 0.3.4 的用户请下载本页 ZIP 替换旧程序。程序版本号仍为 0.3.4，请按下方 SHA-256 区分两个构建。
 
           保留九个 MCP 工具和 CC Switch 的启动参数。已有用户可继续使用原来的绝对路径、超时和预算设置。
 
           - 共享主机断线后恢复会话。不自动重放已发送的命令或文件修改，收到结果不明的错误时请先检查实际状态。
           - Windows 长命令改用临时脚本。大日志保留首尾，支持显式共享主机和预算诊断。
           - 批量读取支持默认行数、精确范围和字符续读，默认支持 DOCX、XLSX、PPTX 文本提取。
-          - glob 支持排除规则和 JSON 详情，保留项目忽略规则。见[使用说明与限制](https://github.com/Fooljack/Fast-CTX/blob/windows-0.3.4/docs/architecture-0.3.4.zh-CN.md)。
+          - glob 支持排除规则和 JSON 详情，保留项目忽略规则。见[使用说明与限制](https://github.com/Fooljack/Fast-CTX/blob/windows-0.3.4-r2/docs/architecture-0.3.4.zh-CN.md)。
 
           下载 **fastctx-x86_64-pc-windows-msvc.zip**。先装 Git for Windows，退出旧客户端，完整解压，在解压文件夹打开 PowerShell。
 
@@ -80,11 +82,11 @@ jobs:
 
           - 同时安装了 Claude Code CLI 并希望配置它时，去掉 `-SkipClaudeCode`。
           - CC Switch 新条目核对后点 Import。已有条目或没有弹窗时，在命令末尾加 `-NoLaunchCcSwitch` 重新运行，用打印的 JSON 更新 MCP 中的 fastctx。启动超时 120 秒，工具超时 300 秒。
-          - 完成后重启 Codex，开新会话。详见 [安装与升级](https://github.com/Fooljack/Fast-CTX/blob/windows-0.3.4/docs/install-windows-release.md)。
+          - 完成后重启 Codex，开新会话。详见 [安装与升级](https://github.com/Fooljack/Fast-CTX/blob/windows-0.3.4-r2/docs/install-windows-release.md)。
 
           **Windows x64 only.** Adds session recovery, long commands, diagnostics, Office extraction, bounded log sampling and resumable reads. Linux and macOS downloads are unchanged from v0.3.1.
 
-          Windows EXE SHA-256 `3105514e323864a3642faee61914444fd5c42adc44edc4f14ba10445ec7fba6e`. Use the attached SHA256SUMS for the ZIP.
+          Windows EXE SHA-256 `70f3c0342e9250a14acd0723c2c6ef54471e1e9c5bf1f3b2f188f5245ad548b2`. Use the attached SHA256SUMS for the ZIP.
           EOF
           gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
-            --title 'Fast-CTX Windows 0.3.4 · 断线恢复、长命令与 Office 读取' --notes-file "$RUNNER_TEMP/notes.md"
+            --title 'Fast-CTX Windows 0.3.4 R2 · 断线恢复、长命令与 Office 读取' --notes-file "$RUNNER_TEMP/notes.md"

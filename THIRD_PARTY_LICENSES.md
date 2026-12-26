@@ -13,7 +13,7 @@ Rust dependency license metadata is available through `cargo metadata` and the
 corresponding crate packages. The project itself is available under the Apache
 License 2.0.
 
-## quick-xml 0.37.5 (Office feature)
+## quick-xml 0.41.0 (Office feature)
 
 The MIT License (MIT)
 

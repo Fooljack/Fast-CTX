@@ -1,6 +1,6 @@
-# FastCtx Windows x64 0.3.4 使用说明
+# FastCtx Windows x64 0.3.4 R2 使用说明
 
-[安装与升级](install-windows-release.md) · [Windows 下载](https://github.com/Fooljack/Fast-CTX/releases/tag/windows-0.3.4) · [EXE 校验值](../checksums/SHA256SUMS) · [代码来源](../UPSTREAM.md)
+[安装与升级](install-windows-release.md) · [Windows 下载](https://github.com/Fooljack/Fast-CTX/releases/tag/windows-0.3.4-r2) · [EXE 校验值](../checksums/SHA256SUMS) · [代码来源](../UPSTREAM.md)
 
 已有 Codex、Claude Code 或 CC Switch 配置可以继续使用 `serve --enable-shell`。工具名和启动参数保持兼容。升级后请重启使用旧版的客户端，新会话会重新获取工具参数说明。Windows ZIP 包含 PDF 和 Office 支持。Linux、macOS 的发布附件沿用 v0.3.1。
 
@@ -78,12 +78,12 @@ Office 使用包内的 XML。解析器不执行宏、不访问外部关系，也
 
 | 版本与启动方式 | 1 个客户端 | 4 个客户端 |
 |---|---:|---:|
-| 0.3.3，受限 Job 内自动启动 | 37.88 MiB | 150.97 MiB |
-| 0.3.4，受限 Job 内自动启动 | 37.87 MiB | 151.07 MiB |
-| 0.3.3，预先启动内部主机 | 39.62 MiB | 45.68 MiB |
-| 0.3.4，预先启动 `shared-host` | 39.30 MiB | 47.23 MiB |
+| 0.3.3，受限 Job 内自动启动 | 38.00 MiB | 151.14 MiB |
+| 0.3.4 R2，受限 Job 内自动启动 | 38.01 MiB | 151.33 MiB |
+| 0.3.3，预先启动内部主机 | 39.39 MiB | 45.98 MiB |
+| 0.3.4 R2，预先启动 `shared-host` | 40.05 MiB | 46.77 MiB |
 
-对这台机器，0.3.4 的共享模式比同版独立运行四个客户端少用约 104 MiB。只开一个会话时，启动额外主机略增开销。两版都支持共享，0.3.4 新增公开启动命令和断线恢复能力。测试中终止共享主机后，四个代理均在原连接上完成下一次读取。
+对这台机器，0.3.4 R2 的共享模式比同版独立运行四个客户端少用约 105 MiB。只开一个会话时，启动额外主机略增开销。两版都支持共享，0.3.4 新增公开启动命令和断线恢复能力。测试中终止共享主机后，四个代理均在原连接上完成下一次读取。
 
 ## 回归验证入口
 
